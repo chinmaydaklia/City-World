@@ -1,5 +1,5 @@
 import { clamp } from './curve';
-import { crossings, pathAt, pathOf, type Network, type Path, type Segment } from './network';
+import { pathAt, pathOf, segCrossings, type Network, type Path, type Segment } from './network';
 import type { Terrain } from './terrain';
 
 /** Lowest road surface over water. */
@@ -137,7 +137,7 @@ export function structures(net: Network, t: Terrain): ReadonlyMap<number, Interv
   for (let i = 0; i < list.length; i++) {
     for (let j = i + 1; j < list.length; j++) {
       const A = pathOf(list[i]!), B = pathOf(list[j]!);
-      for (const h of crossings(A, B)) {
+      for (const h of segCrossings(list[i]!, list[j]!)) {
         const ya = pathAt(A, h.sA).y, yb = pathAt(B, h.sB).y;
         if (Math.abs(ya - yb) < 3) continue;
         const [up, s, low] = ya > yb ? [list[i]!, h.sA, { x: h.x, z: h.z, y: yb }] : [list[j]!, h.sB, { x: h.x, z: h.z, y: ya }];

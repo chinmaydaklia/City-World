@@ -71,14 +71,39 @@ export function pathAt(path: Path, s: number): PathPoint {
   return { x: a.x + (b.x - a.x) * f, y: a.y + (b.y - a.y) * f, z: a.z + (b.z - a.z) * f, s: Math.min(length, Math.max(0, s)), tx, tz };
 }
 
+/** Bounding boxes over runs of path points, so most of a path can be skipped at once. */
+interface Block { i0: number; i1: number; x0: number; x1: number; z0: number; z1: number }
+const RUN = 8;
+const blockCache = new WeakMap<object, Block[]>();
+function blocksOf(path: Path): Block[] {
+  let b = blockCache.get(path.pts);
+  if (!b) {
+    b = [];
+    for (let i = 0; i < path.pts.length - 1; i += RUN) {
+      const k: Block = { i0: i + 1, i1: Math.min(path.pts.length - 1, i + RUN), x0: Infinity, x1: -Infinity, z0: Infinity, z1: -Infinity };
+      for (let j = i; j <= k.i1; j++) {
+        const p = path.pts[j]!;
+        k.x0 = Math.min(k.x0, p.x); k.x1 = Math.max(k.x1, p.x); k.z0 = Math.min(k.z0, p.z); k.z1 = Math.max(k.z1, p.z);
+      }
+      b.push(k);
+    }
+    blockCache.set(path.pts, b);
+  }
+  return b;
+}
+
 export function nearestOnPath(path: Path, p: P2): { s: number; d: number } {
   let best = Infinity, s = 0;
-  for (let i = 1; i < path.pts.length; i++) {
-    const a = path.pts[i - 1]!, b = path.pts[i]!;
-    const dx = b.x - a.x, dz = b.z - a.z;
-    const f = Math.min(1, Math.max(0, ((p.x - a.x) * dx + (p.z - a.z) * dz) / (dx * dx + dz * dz || 1)));
-    const d = Math.hypot(a.x + dx * f - p.x, a.z + dz * f - p.z);
-    if (d < best) { best = d; s = a.s + (b.s - a.s) * f; }
+  for (const k of blocksOf(path)) {
+    const ox = Math.max(k.x0 - p.x, 0, p.x - k.x1), oz = Math.max(k.z0 - p.z, 0, p.z - k.z1);
+    if (ox * ox + oz * oz >= best * best) continue;
+    for (let i = k.i0; i <= k.i1; i++) {
+      const a = path.pts[i - 1]!, b = path.pts[i]!;
+      const dx = b.x - a.x, dz = b.z - a.z;
+      const f = Math.min(1, Math.max(0, ((p.x - a.x) * dx + (p.z - a.z) * dz) / (dx * dx + dz * dz || 1)));
+      const d = Math.hypot(a.x + dx * f - p.x, a.z + dz * f - p.z);
+      if (d < best) { best = d; s = a.s + (b.s - a.s) * f; }
+    }
   }
   return { s, d: best };
 }
@@ -107,11 +132,18 @@ export interface Hit { sA: number; sB: number; x: number; z: number; /** 0..90 d
 export function crossings(A: Path, B: Path): Hit[] {
   const out: Hit[] = [];
   if (A.minX > B.maxX || B.minX > A.maxX || A.minZ > B.maxZ || B.minZ > A.maxZ) return out;
-  for (let i = 1; i < A.pts.length; i++) {
+  for (const p of blocksOf(A)) for (const q of blocksOf(B)) {
+    if (p.x0 <= q.x1 && p.x1 >= q.x0 && p.z0 <= q.z1 && p.z1 >= q.z0) crossRuns(A, B, p, q, out);
+  }
+  return out;
+}
+
+function crossRuns(A: Path, B: Path, p: Block, q: Block, out: Hit[]): void {
+  for (let i = p.i0; i <= p.i1; i++) {
     const a = A.pts[i - 1]!, b = A.pts[i]!;
     const x0 = Math.min(a.x, b.x), x1 = Math.max(a.x, b.x), z0 = Math.min(a.z, b.z), z1 = Math.max(a.z, b.z);
-    if (x0 > B.maxX || x1 < B.minX || z0 > B.maxZ || z1 < B.minZ) continue;
-    for (let j = 1; j < B.pts.length; j++) {
+    if (x0 > q.x1 || x1 < q.x0 || z0 > q.z1 || z1 < q.z0) continue;
+    for (let j = q.i0; j <= q.i1; j++) {
       const c = B.pts[j - 1]!, d = B.pts[j]!;
       if (Math.min(c.x, d.x) > x1 || Math.max(c.x, d.x) < x0 || Math.min(c.z, d.z) > z1 || Math.max(c.z, d.z) < z0) continue;
       const rx = b.x - a.x, rz = b.z - a.z, qx = d.x - c.x, qz = d.z - c.z, den = rx * qz - rz * qx;
@@ -124,7 +156,18 @@ export function crossings(A: Path, B: Path): Hit[] {
       out.push({ sA, sB, x: a.x + rx * t, z: a.z + rz * t, angle: (Math.acos(Math.min(1, cos)) * 180) / Math.PI });
     }
   }
-  return out;
+}
+
+const pairCache = new WeakMap<Segment, WeakMap<Segment, Hit[]>>();
+/** Crossings between two built segments, remembered because segments never change. */
+export function segCrossings(a: Segment, b: Segment): Hit[] {
+  const A = pathOf(a), B = pathOf(b);
+  if (A.minX > B.maxX || B.minX > A.maxX || A.minZ > B.maxZ || B.minZ > A.maxZ) return [];
+  let m = pairCache.get(a);
+  if (!m) pairCache.set(a, (m = new WeakMap()));
+  let h = m.get(b);
+  if (!h) m.set(b, (h = crossings(A, B)));
+  return h;
 }
 
 /** Removes segments and any node left without a road. */
