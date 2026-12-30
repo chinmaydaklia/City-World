@@ -25,7 +25,10 @@ export class Rig {
   get metresPerPixel(): number { return (2 * this.cur.dist * Math.tan((this.cam.fov * Math.PI) / 360)) / this.h; }
 
   setTerrain(t: Terrain): void { this.terrain = t; }
-  resize(w: number, h: number): void { this.w = w; this.h = h; this.cam.aspect = w / h; this.cam.fov = w < h ? 46 : 38; this.cam.updateProjectionMatrix(); }
+  resize(w: number, h: number): void { this.w = w; this.h = h; this.cam.aspect = w / h; this.cam.fov = w < h ? 46 : 38;
+    // On a tall screen the panel covers the bottom, so the map centre sits a little higher.
+    if (w < h) this.cam.setViewOffset(w, h, 0, Math.round(h * 0.1), w, h); else this.cam.clearViewOffset();
+    this.cam.updateProjectionMatrix(); }
   setFlat(on: boolean): void {
     if (on === this.flat) return;
     this.flat = on;

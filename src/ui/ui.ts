@@ -1,0 +1,262 @@
+import type { App } from '../app';
+import { halfWidth, ROAD_TYPES, type BridgeStyle, type RoadType, type RoadTypeId } from '../sim/roadTypes';
+import { pathOf } from '../sim/network';
+import { COST_FACTOR } from '../sim/roadTypes';
+import type { HandleId } from '../tools/draw';
+import type { CrossMode } from '../sim/plan';
+import type { Quality } from '../render/view';
+import './style.css';
+
+type Child = Node | string | null | undefined;
+type Props = Record<string, string | boolean | ((e: Event) => void)>;
+function h<K extends keyof HTMLElementTagNameMap>(tag: K, props: Props = {}, ...kids: Child[]): HTMLElementTagNameMap[K] {
+  const e = document.createElement(tag);
+  for (const [k, v] of Object.entries(props)) {
+    if (typeof v === 'function') e.addEventListener(k, v);
+    else if (typeof v === 'boolean') { if (k.startsWith('aria-')) e.setAttribute(k, String(v)); else e.toggleAttribute(k, v); }
+    else e.setAttribute(k, v);
+  }
+  e.append(...kids.filter((c): c is Node | string => c != null));
+  return e;
+}
+const icon = (d: string, size = 22): SVGElement => {
+  const s = document.createElementNS('http://www.w3.org/2000/svg', 'svg');
+  s.setAttribute('viewBox', '0 0 24 24'); s.setAttribute('width', String(size)); s.setAttribute('height', String(size)); s.setAttribute('aria-hidden', 'true');
+  s.innerHTML = `<g fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round">${d}</g>`;
+  return s;
+};
+const I = {
+  look: '<path d="M12 3v18M3 12h18M12 3l-3 3M12 3l3 3M12 21l-3-3M12 21l3-3M3 12l3-3M3 12l3 3M21 12l-3-3M21 12l-3 3"/>',
+  road: '<path d="M8 3 4 21M16 3l4 18M12 4v3M12 11v3M12 18v3"/>',
+  bin: '<path d="M4 7h16M9 7V4h6v3M6 7l1 13h10l1-13M10 11v5M14 11v5"/>',
+  undo: '<path d="M8 5 4 9l4 4M4 9h9a6 6 0 0 1 0 12h-3"/>', redo: '<path d="m16 5 4 4-4 4M20 9h-9a6 6 0 0 0 0 12h3"/>',
+  menu: '<path d="M4 7h16M4 12h16M4 17h16"/>',
+  day: '<circle cx="12" cy="12" r="4"/><path d="M12 3v2M12 19v2M3 12h2M19 12h2M5.6 5.6 7 7M17 17l1.4 1.4M18.4 5.6 17 7M7 17l-1.4 1.4"/>',
+  evening: '<path d="M3 18h18M6 14a6 6 0 0 1 12 0M12 4v2M4.5 8 6 9.2M19.5 8 18 9.2M7 21.5h10"/>', night: '<path d="M19 14.5A8 8 0 0 1 9.500 5a7.500 7.500 0 1 0 9.500 9.500Z"/>',
+};
+const rupee = new Intl.NumberFormat('en-IN', { style: 'currency', currency: 'INR', notation: 'compact', maximumFractionDigits: 1 });
+export const money = (n: number) => rupee.format(n);
+const metres = (n: number) => (n >= 1000 ? `${(n / 1000).toFixed(2)} km` : `${Math.round(n)} m`);
+const signed = (n: number) => `${n > 0.05 ? '+' : n < -0.05 ? '−' : ''}${Math.abs(n) >= 100 ? Math.abs(n).toFixed(0) : Math.abs(n).toFixed(1).replace(/\.0$/, '')} m`;
+
+/** Small picture of a road seen from above. */
+function cut(t: RoadType): HTMLElement {
+  const s = 2.1, w = halfWidth(t.id) * s * 1.3, c = (t.carriage / 2) * s * 1.3, W = 72, H = 30, y = H / 2;
+  const line = (at: number, dash: string, col = '#fff') => `<path d="M0 ${y + at}H${W}" stroke="${col}" stroke-width="1.300" stroke-dasharray="${dash}"/>`;
+  let m = `<rect y="${y - w / 2}" width="${W}" height="${w}" fill="${t.footpath ? '#b9b2a6' : '#7d7358'}"/><rect y="${y - c / 2}" width="${W}" height="${c}" fill="${t.id === 'lane' ? '#77716a' : '#4b5155'}"/>`;
+  if (t.id === 'street') m += line(0, '7 5');
+  if (t.id === 'oneway') m += line(0, '5 6') + `<path d="M46 ${y - 3}l5 3-5 3z" fill="#fff"/>`;
+  if (t.id === 'avenue') m += `<rect y="${y - 1.5}" width="${W}" height="3" fill="#6f9448"/>` + line(-c / 4 - 0.5, '5 6') + line(c / 4 + 0.5, '5 6');
+  if (t.id === 'highway') m += line(-1.2, '', '#eebc4a') + line(1.2, '', '#eebc4a') + line(-c / 4 - 1, '6 6') + line(c / 4 + 1, '6 6');
+  if (t.id === 'ramp') m += `<path d="M28 ${y}h12m-4-3 4 3-4 3" fill="none" stroke="#fff" stroke-width="1.500"/>`;
+  const d = h('span', { class: 'cut' });
+  d.innerHTML = `<svg width="${W * 0.86}" height="${H}" viewBox="0 0 ${W} ${H}" preserveAspectRatio="xMidYMid slice" style="border-radius:6px" aria-hidden="true">${m}</svg>`;
+  return d;
+}
+
+/** All on-screen controls. Rebuilds only the panel that changed. */
+export class UI {
+  private readonly root = document.getElementById('ui')!;
+  private readonly panel = h('section', { class: 'panel hit', 'aria-live': 'polite' });
+  private readonly bar: Record<string, HTMLButtonElement> = {};
+  private readonly rail: HTMLElement; private readonly val: HTMLButtonElement; private readonly wheel: HTMLElement; private readonly ticks = h('i');
+  private readonly knobs: Record<HandleId, HTMLElement>;
+  private readonly ring = h('div', { class: 'ring' });
+  private readonly guide: SVGSVGElement;
+  private readonly lens = h('canvas', { class: 'lens', width: '264', height: '264' });
+  private readonly toastEl = h('div', { class: 'toast', role: 'status', hidden: true });
+  private readonly nameEl = h('b'); private readonly infoEl = h('span');
+  private readonly needle: SVGElement; private readonly flatBtn: HTMLButtonElement; private readonly timeBtn: HTMLButtonElement;
+  private key = ''; private toastT = 0; private turn = 0;
+  readonly menu = h('dialog', { 'aria-label': 'Menu' });
+  private readonly ask = h('dialog', { 'aria-label': 'Height' });
+
+  constructor(private readonly app: App) {
+    const b = (id: string, label: string, ic: string, f: () => void) => (this.bar[id] = h('button', { click: f, 'aria-label': label }, icon(ic), label));
+    const bar = h('nav', { class: 'bar hit', 'aria-label': 'Tools' },
+      b('look', 'Explore', I.look, () => app.setMode('look')), b('road', 'Roads', I.road, () => app.setMode('road')), b('kill', 'Demolish', I.bin, () => app.setMode('kill')),
+      h('span', { class: 'gap' }), b('undo', 'Undo', I.undo, () => app.undo()), b('redo', 'Redo', I.redo, () => app.redo()));
+    this.needle = icon('<path d="M12 3l4 9H8z" fill="#ff7a68" stroke="none"/><path d="M12 21l4-9H8z" fill="currentColor" stroke="none"/>', 28);
+    const compass = h('button', { class: 'compass', 'aria-label': 'Compass. Tap for north, drag to turn and tilt' }, this.needle);
+    this.dragCompass(compass);
+    this.flatBtn = h('button', { 'aria-label': 'Straight-down view', click: () => app.toggleFlat() }, '2D');
+    this.timeBtn = h('button', { 'aria-label': 'Change time of day', click: () => app.nextTime() });
+    const top = h('div', { class: 'top' }, h('button', { 'aria-label': 'Menu', click: () => this.openMenu() }, icon(I.menu)), compass, this.flatBtn, this.timeBtn);
+    this.wheel = h('div', { class: 'wheel hit', role: 'slider', tabindex: '0', 'aria-label': 'Height above ground', 'aria-orientation': 'vertical' }, this.ticks);
+    this.val = h('button', { class: 'val', 'aria-label': 'Type an exact height', click: () => this.askHeight() });
+    this.rail = h('div', { class: 'rail' }, this.wheel, this.val);
+    this.dragWheel();
+    this.knobs = { a: h('div', { class: 'knob' }), m: h('div', { class: 'knob mid' }), b: h('div', { class: 'knob' }) };
+    this.guide = document.createElementNS('http://www.w3.org/2000/svg', 'svg');
+    this.guide.setAttribute('class', 'guide');
+    this.guide.innerHTML = '<line stroke="#35c9b6" stroke-width="2.500" stroke-dasharray="8 6"/>';
+    this.root.append(this.guide as unknown as Node, this.ring, this.knobs.a, this.knobs.b, this.knobs.m, h('div', { class: 'place' }, this.nameEl, this.infoEl), top, this.rail, h('div', { class: 'dock' }, this.panel, bar), this.lens, this.toastEl, this.menu, this.ask);
+    this.lens.hidden = true;
+    this.menu.addEventListener('click', (e) => { if (e.target === this.menu) this.menu.close(); });
+  }
+
+  toast(text: string, ms = 3200): void {
+    this.toastEl.textContent = text; this.toastEl.hidden = false;
+    clearTimeout(this.toastT);
+    this.toastT = window.setTimeout(() => { this.toastEl.hidden = true; }, ms);
+  }
+  private dragCompass(el: HTMLElement): void {
+    let x = 0, y = 0, moved = false, on = false;
+    el.addEventListener('pointerdown', (e) => { on = true; moved = false; x = e.clientX; y = e.clientY; el.setPointerCapture(e.pointerId); });
+    el.addEventListener('pointermove', (e) => { if (!on) return; const dx = e.clientX - x, dy = e.clientY - y; if (!moved && Math.hypot(dx, dy) < 6) return; moved = true; this.app.view.rig.turn(-dx * 0.01, dy * 0.008); x = e.clientX; y = e.clientY; });
+    el.addEventListener('pointerup', () => { on = false; });
+    el.addEventListener('click', () => { if (!moved) this.app.north(); moved = false; });
+  }
+  private dragWheel(): void {
+    const w = this.wheel, d = this.app.draw;
+    let y = 0, raw = 0, on = false;
+    w.addEventListener('pointerdown', (e) => { on = true; y = e.clientY; raw = d.height(); w.setPointerCapture(e.pointerId); });
+    w.addEventListener('pointermove', (e) => {
+      if (!on) return;
+      const dy = y - e.clientY;
+      y = e.clientY;
+      // Slow drags are precise; quick ones cover a lot of height.
+      raw += dy * (0.12 + Math.min(1.6, Math.abs(dy) * 0.035));
+      this.turn += dy;
+      d.setHeight(Math.abs(raw) < 0.6 ? 0 : Math.round(raw * 2) / 2);
+    });
+    const stop = () => { on = false; };
+    w.addEventListener('pointerup', stop); w.addEventListener('pointercancel', stop);
+    w.addEventListener('keydown', (e) => {
+      const k = { ArrowUp: 1, ArrowDown: -1, PageUp: 10, PageDown: -10 }[e.key];
+      if (k) { e.preventDefault(); d.setHeight(Math.round(d.height()) + k); }
+    });
+  }
+  private askHeight(): void {
+    const d = this.app.draw, input = h('input', { type: 'text', inputmode: 'text', value: String(Math.round(d.height() * 10) / 10), 'aria-label': 'Height in metres' });
+    const done = () => { const v = Number(input.value.replace('−', '-')); if (input.value.trim() && Number.isFinite(v)) { d.setHeight(v); this.ask.close(); } else this.toast('Type a number, such as 12 or -8.'); };
+    this.ask.replaceChildren(h('form', { class: 'stack', submit: (e) => { e.preventDefault(); done(); } }, h('h2', {}, 'Height above ground, in metres'), h('p', {}, 'Any height works. Use a minus sign to go underground.'), input,
+      h('div', { class: 'row' }, h('button', { type: 'button', class: 'no', click: () => this.ask.close() }, 'Cancel'), h('button', { type: 'submit', class: 'go' }, 'Set height'))));
+    this.ask.showModal();
+    input.select();
+  }
+
+  openMenu(): void {
+    const a = this.app, m = this.menu, close = () => m.close();
+    const quality = (q: Quality, t: string) => h('button', { 'aria-pressed': a.view.quality === q, click: () => { a.setQuality(q); this.openMenu(); } }, t);
+    const file = h('input', { type: 'file', accept: '.json,application/json', hidden: true, change: () => { const f = file.files?.[0]; if (f) { close(); void a.importFile(f); } } });
+    let sure = false;
+    const fresh = h('button', { class: 'chip', click: () => { if (sure) { close(); a.newCity(); } else { sure = true; fresh.textContent = 'Tap again to replace this city'; } } }, 'New city');
+    const name = h('input', { type: 'text', value: a.name, maxlength: '30', 'aria-label': 'City name', change: () => a.rename(name.value) });
+    m.replaceChildren(h('div', { class: 'stack' },
+      h('div', { class: 'row' }, h('h2', {}, 'City World'), h('button', { class: 'no', click: close }, 'Close')),
+      name,
+      h('div', { class: 'row' }, h('span', { class: 'label' }, 'Picture quality'), h('div', { class: 'seg' }, quality('low', 'Low'), quality('medium', 'Medium'), quality('high', 'High'))),
+      h('button', { class: 'chip', 'aria-pressed': a.showFps, click: () => { a.showFps = !a.showFps; close(); } }, a.showFps ? 'Hide frame rate' : 'Show frame rate'),
+      h('button', { class: 'chip', click: () => { close(); a.exportFile(); } }, 'Save a copy to a file'),
+      h('button', { class: 'chip', click: () => file.click() }, 'Open a saved file'), file,
+      h('button', { class: 'chip', click: () => { a.clearRoads(); close(); } }, 'Remove all roads (can be undone)'), fresh,
+      h('dl', { class: 'help' },
+        ...([['Move', 'One finger in Explore, two while drawing'], ['Zoom, turn', 'Pinch and twist with two fingers'], ['Tilt', 'In Explore, slide two fingers up or down. Or drag the compass'], ['Draw', 'Choose Roads, then drag. Pull the middle handle to curve'], ['Height', 'Tap a handle, then use the wheel or a height button'], ['Edit', 'In Explore, tap a road']] as const).flatMap(([t, d]) => [h('dt', {}, t), h('dd', {}, d)]))));
+    if (!m.open) m.showModal();
+  }
+
+  private choices<T extends string>(label: string, list: readonly (readonly [T, string])[], cur: T, f: (v: T) => void): HTMLElement {
+    return h('div', { class: 'row' }, h('span', { class: 'label' }, label), h('div', { class: 'seg', role: 'group', 'aria-label': label }, ...list.map(([v, t]) => h('button', { 'aria-pressed': v === cur, click: () => f(v) }, t))));
+  }
+
+  /** Redraws the panel to match the app. Skipped when nothing it shows has changed. */
+  refresh(): void {
+    const a = this.app, d = a.draw, p = d.plan, sel = a.selected;
+    for (const [k, b] of Object.entries(this.bar)) if (k !== 'undo' && k !== 'redo') b.setAttribute('aria-pressed', String(a.mode === k));
+    this.bar['undo']!.disabled = !a.game.canUndo && !d.active; this.bar['redo']!.disabled = !a.game.canRedo;
+    this.flatBtn.setAttribute('aria-pressed', String(a.view.rig.flat));
+    this.timeBtn.replaceChildren(icon(I[a.view.env.time]));
+    this.nameEl.textContent = a.name;
+    const issue = p?.issues.find((i) => i.level === 'block') ?? p?.issues[0];
+    const key = JSON.stringify([a.mode, d.type, d.shape, d.snapping, d.active, d.sel, d.cross, d.bridge, d.midAuto, d.isBent, d.canBend, p && [p.length.toFixed(0), p.cost.toFixed(0), p.minRadius.toFixed(0), p.maxSlope.toFixed(3), issue?.text, p.crossings.length, p.structure.some((i) => i.kind === 'bridge'), a.lost], sel.map((s) => s.id + s.bridge)]);
+    if (key === this.key) return;
+    this.key = key;
+    this.panel.hidden = false;
+    if (a.mode === 'road') this.panel.replaceChildren(...(p ? this.draftRows() : this.typeRows()));
+    else if (sel.length) this.panel.replaceChildren(...this.pickedRows());
+    else if (a.mode === 'kill') this.panel.replaceChildren(h('div', { class: 'note' }, 'Tap the roads you want to demolish.'));
+    else this.panel.hidden = true;
+  }
+  private typeRows(): HTMLElement[] {
+    const a = this.app, d = a.draw;
+    const types = h('div', { class: 'types', role: 'group', 'aria-label': 'Road type' }, ...Object.values(ROAD_TYPES).map((t) => h('button', { 'aria-pressed': t.id === d.type, 'aria-label': `${t.name}. ${t.hint}`, click: () => { d.setType(t.id as RoadTypeId); a.ui.refresh(); } }, cut(t), t.name)));
+    const keep = this.panel.querySelector('.types')?.scrollLeft ?? 0;
+    requestAnimationFrame(() => { types.scrollLeft = keep; });
+    return [types,
+      h('div', { class: 'row' }, h('div', { class: 'seg', role: 'group', 'aria-label': 'Drawing style' },
+        h('button', { 'aria-pressed': d.shape === 'line', click: () => { d.shape = 'line'; this.refresh(); } }, 'Line and curve'), h('button', { 'aria-pressed': d.shape === 'free', click: () => { d.shape = 'free'; this.refresh(); } }, 'Freehand')),
+      h('button', { class: 'chip', 'aria-pressed': d.snapping, click: () => { d.snapping = !d.snapping; this.refresh(); } }, d.snapping ? 'Snap on' : 'Snap off')),
+      h('div', { class: 'note' }, d.active ? 'Now tap or drag to where the road should end.' : `${ROAD_TYPES[d.type].hint}. Drag on the map to draw.`)];
+  }
+  private draftRows(): HTMLElement[] {
+    const a = this.app, d = a.draw, p = d.plan!, t = ROAD_TYPES[d.type], rows: HTMLElement[] = [];
+    const issue = p.issues.find((i) => i.level === 'block') ?? p.issues[0], has = (c: string) => p.issues.some((i) => i.code === c);
+    const stat = (v: string, l: string, c = '') => h('div', { class: c }, h('b', {}, v), h('span', {}, l));
+    rows.push(h('div', { class: 'stats' }, stat(metres(p.length), 'Length'), stat(money(p.cost), 'Cost'),
+      stat(p.minRadius > 5000 ? 'Straight' : `${Math.round(p.minRadius)} m`, 'Tightest curve', has('radius') ? 'bad' : ''), stat(`${(p.maxSlope * 100).toFixed(1)}%`, 'Steepest', has('steep') ? 'warn' : '')));
+    if (issue) rows.push(h('div', { class: `note ${issue.level === 'block' ? 'bad' : 'warn'}` }, issue.text));
+    else if (a.lost) rows.push(h('div', { class: 'note' }, `Replaces ${a.lost} building${a.lost > 1 ? 's' : ''}. Undo brings ${a.lost > 1 ? 'them' : 'it'} back.`));
+    if (p.crossings.length || d.cross !== 'join') rows.push(this.choices<CrossMode>('Roads crossed', [['join', 'Join'], ['over', 'Fly over'], ['under', 'Tunnel']], d.cross, (c) => d.setCross(c)));
+    const name = d.sel === 'm' ? 'Middle' : d.sel === 'a' ? 'Start' : 'End', cur = d.height();
+    rows.push(h('div', { class: 'row' }, h('span', { class: 'label' }, name), h('div', { class: 'seg', role: 'group', 'aria-label': `${name} height` },
+      ...([['Deep', -25], ['Tunnel', -10], ['Ground', 0], ['Flyover', 8], ['High', 16]] as const).map(([l, v]) => h('button', { 'aria-pressed': d.sel === 'm' && d.midAuto ? false : Math.abs(cur - v) < 0.05, 'aria-label': `${l}, ${v} metres`, click: () => d.setHeight(v) }, l)))));
+    if (p.structure.some((i) => i.kind === 'bridge')) rows.push(this.choices<BridgeStyle>('Bridge', [['auto', 'Auto'], ['beam', 'Beam'], ['arch', 'Arch'], ['cable', 'Cable']], d.bridge, (b) => d.setBridge(b)));
+    rows.push(h('div', { class: 'row' }, h('button', { class: 'no', click: () => d.cancel() }, 'Cancel'),
+      d.canBend ? (d.isBent ? h('button', { class: 'no', click: () => d.straighten() }, 'Straighten') : null) : h('button', { class: 'no', click: () => d.simplify() }, 'One curve'),
+      h('button', { class: 'go', disabled: !p.ok, click: () => a.build() }, d.replacing ? 'Rebuild road' : `Build ${t.name.toLowerCase()}`)));
+    return rows;
+  }
+  private pickedRows(): HTMLElement[] {
+    const a = this.app, s = a.selected, one = s.length === 1 ? s[0]! : null, len = s.reduce((n, x) => n + pathOf(x).length, 0);
+    const cost = s.reduce((n, x) => n + (a.game.structures.get(x.id) ?? []).reduce((c, i) => c + (i.s1 - i.s0) * ROAD_TYPES[x.type].cost * COST_FACTOR[i.kind], 0), 0);
+    const rows: HTMLElement[] = [h('div', { class: 'row' }, h('h2', {}, one ? ROAD_TYPES[one.type].name : `${s.length} roads`), h('span', { class: 'note' }, `${metres(len)}${one ? `, ${ROAD_TYPES[one.type].speed} km/h` : ''}`))];
+    if (a.mode === 'look' && one) {
+      if (a.game.structures.get(one.id)?.some((i) => i.kind === 'bridge')) rows.push(this.choices<BridgeStyle>('Bridge', [['auto', 'Auto'], ['beam', 'Beam'], ['arch', 'Arch'], ['cable', 'Cable']], one.bridge, (b) => a.restyle(one.id, b)));
+      rows.push(h('div', { class: 'row' }, h('button', { class: 'no', click: () => a.select([]) }, 'Close'), h('button', { class: 'no', click: () => a.demolishSelected() }, 'Demolish'), h('button', { class: 'go', click: () => a.reshape(one) }, 'Reshape')));
+    } else rows.push(h('div', { class: 'note' }, `Refund ${money(cost * 0.75)}`), h('div', { class: 'row' }, h('button', { class: 'no', click: () => a.select([]) }, 'Cancel'), h('button', { class: 'kill', click: () => a.demolishSelected() }, 'Demolish')));
+    return rows;
+  }
+
+  /** Runs every frame: things pinned to places on the map. */
+  track(): void {
+    const a = this.app, d = a.draw, rig = a.view.rig, show = a.mode === 'road' && d.active;
+    for (const id of ['a', 'm', 'b'] as const) {
+      const k = this.knobs[id], p = show && (id !== 'm' || d.plan) ? d.handle(id) : null, q = p && rig.project(p);
+      k.hidden = !q?.front;
+      if (q) { k.style.transform = `translate(${q.x}px,${q.y}px)`; k.classList.toggle('on', d.sel === id && d.hasRoad); k.textContent = id === 'm' ? '' : id === 'a' ? 'A' : 'B'; }
+    }
+    const r = show && d.ring ? rig.project(d.ring) : null;
+    this.ring.hidden = !r;
+    if (r) this.ring.style.transform = `translate(${r.x}px,${r.y}px)`;
+    const g = show ? d.guide : null, l = this.guide.firstElementChild!;
+    this.guide.style.display = g ? '' : 'none';
+    if (g) { const p = rig.project(g.from), x1 = p.x, y1 = p.y, q = rig.project(g.to); l.setAttribute('x1', String(x1)); l.setAttribute('y1', String(y1)); l.setAttribute('x2', String(q.x)); l.setAttribute('y2', String(q.y)); }
+    this.rail.hidden = !(show && d.hasRoad);
+    if (!this.rail.hidden) {
+      const v = d.height(), t = signed(v);
+      if (this.val.dataset['v'] !== t) { this.val.dataset['v'] = t; this.val.replaceChildren(t, h('small', {}, 'height')); this.wheel.setAttribute('aria-valuenow', v.toFixed(1)); this.wheel.setAttribute('aria-valuetext', t); }
+      this.ticks.style.transform = `translateY(${-(((this.turn % 10) + 10) % 10)}px)`;
+      const bottom = this.panel.offsetHeight + 84;
+      this.rail.style.bottom = innerHeight < 520 ? '8px' : `calc(${bottom}px + var(--sb))`;
+    }
+    this.needle.style.transform = `rotate(${rig.yaw}rad)`;
+    const info = a.showFps ? `${Math.round(a.view.fps)} fps, ${a.view.pixelRatio.toFixed(2)}x` : 'Sandbox';
+    if (this.infoEl.textContent !== info) this.infoEl.textContent = info;
+  }
+  /** Copies the picture under the finger into the magnifier. Must run straight after drawing. */
+  magnify(at: { x: number; y: number } | null): void {
+    this.lens.hidden = !at;
+    if (!at) return;
+    const c = this.lens.getContext('2d')!, src = this.app.view.canvas, k = src.width / src.clientWidth, z = 1.9, w = (132 / z) * k;
+    c.clearRect(0, 0, 264, 264);
+    c.save();
+    c.beginPath(); c.arc(132, 132, 132, 0, 7); c.clip();
+    c.drawImage(src, at.x * k - w / 2, at.y * k - w / 2, w, w, 0, 0, 264, 264);
+    c.strokeStyle = '#fff'; c.lineWidth = 3;
+    c.beginPath(); c.moveTo(132, 112); c.lineTo(132, 124); c.moveTo(132, 140); c.lineTo(132, 152); c.moveTo(112, 132); c.lineTo(124, 132); c.moveTo(140, 132); c.lineTo(152, 132); c.stroke();
+    c.restore();
+    const above = at.y > 190, x = above ? Math.min(innerWidth - 74, Math.max(74, at.x)) : at.x < innerWidth / 2 ? at.x + 118 : at.x - 118, y = above ? at.y - 112 : Math.max(76, at.y);
+    this.lens.style.transform = `translate(${x}px,${y}px)`;
+  }
+}

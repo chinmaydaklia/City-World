@@ -1,0 +1,199 @@
+import { Game } from './game';
+import { View, type Quality } from './render/view';
+import { makeSave, parseSave, SaveError } from './save/format';
+import { readSave, writeSave } from './save/store';
+import type { Segment } from './sim/network';
+import { kindAt } from './sim/profile';
+import { halfWidth, type BridgeStyle } from './sim/roadTypes';
+import { displaced } from './sim/town';
+import { DrawTool, type HandleId } from './tools/draw';
+import { attachGestures, type Pointer } from './tools/gestures';
+import { UI } from './ui/ui';
+import { Space } from './sim/space';
+
+export type Mode = 'look' | 'road' | 'kill';
+const TIMES = ['day', 'evening', 'night'] as const;
+const DEFAULT_SEED = 7, DEFAULT_NAME = 'Suryapuram';
+
+export class App {
+  game: Game;
+  readonly view: View;
+  readonly draw: DrawTool;
+  readonly ui: UI;
+  mode: Mode = 'look';
+  name = DEFAULT_NAME;
+  showFps = false;
+  selected: Segment[] = [];
+  /** Buildings the current draft would replace. */
+  lost = 0;
+  private held: HandleId | 'new' | null = null;
+  private lens: { x: number; y: number } | null = null;
+  private saveTimer = 0;
+  private canSave = true;
+
+  constructor(canvas: HTMLCanvasElement, start: { seed: number; name: string; net?: Game['net'] } | null) {
+    this.game = new Game(start?.seed ?? DEFAULT_SEED, start?.net);
+    if (start) this.name = start.name;
+    this.view = new View(canvas, this.game);
+    this.view.rig.instant = matchMedia('(prefers-reduced-motion: reduce)').matches;
+    this.draw = new DrawTool(this.game, this.view.rig, () => this.drafted());
+    this.ui = new UI(this);
+    this.wire();
+    this.gestures(canvas);
+    addEventListener('resize', () => this.view.resize());
+    addEventListener('keydown', (e) => this.key(e));
+    document.addEventListener('visibilitychange', () => { if (document.hidden) void this.saveNow(); });
+    this.ui.refresh();
+  }
+  private wire(): void {
+    const g = this.game;
+    g.onChange(() => { if (this.game !== g) return; this.select(this.selected.map((s) => g.net.segs.get(s.id)).filter((s): s is Segment => !!s)); this.queueSave(); });
+  }
+
+  // ---- Actions ----
+  setMode(m: Mode): void {
+    this.draw.cancel();
+    this.mode = m;
+    this.view.showTunnels = m !== 'look';
+    this.select([]);
+  }
+  undo(): void {
+    if (this.draw.active) { this.draw.cancel(); return; }
+    if (!this.game.undo()) this.ui.toast('Nothing to undo');
+    this.ui.refresh();
+  }
+  redo(): void { this.draw.cancel(); this.game.redo(); this.ui.refresh(); }
+  build(): void { if (this.draw.build()) { navigator.vibrate?.(12); this.ui.refresh(); } }
+  select(s: Segment[]): void { this.selected = s; this.view.preview.picked(s, this.mode === 'kill'); this.ui.refresh(); }
+  demolishSelected(): void { const ids = this.selected.map((s) => s.id); this.selected = []; this.game.demolish(ids); this.select([]); }
+  reshape(s: Segment): void { this.setMode('road'); this.draw.reshape(s); }
+  restyle(id: number, b: BridgeStyle): void { this.game.setBridge(id, b); }
+  clearRoads(): void { this.setMode('look'); this.game.clearRoads(); }
+  toggleFlat(): void { this.view.rig.setFlat(!this.view.rig.flat); this.ui.refresh(); }
+  north(): void { const g = this.view.rig.goal; g.yaw = Math.round(g.yaw / (Math.PI * 2)) * Math.PI * 2; }
+  nextTime(): void { this.view.setTime(TIMES[(TIMES.indexOf(this.view.env.time) + 1) % 3]!, this.view.rig.instant); this.ui.refresh(); }
+  setQuality(q: Quality): void { this.view.setQuality(q); try { localStorage.setItem('quality', q); } catch { /* storage may be off */ } }
+  rename(n: string): void { this.name = n.trim() || DEFAULT_NAME; this.ui.refresh(); this.queueSave(); }
+
+  private drafted(): void {
+    const p = this.draw.plan;
+    this.view.preview.plan(p);
+    this.lost = 0;
+    if (p && this.held === null) {
+      const s = new Space(), w = halfWidth(p.draft.type);
+      for (const q of p.path.pts) { const k = kindAt(p.structure, q.s); s.add({ owner: 0, x: q.x, z: q.z, r: w + 1, y0: k === 'bridge' ? q.y - 2 : k === 'tunnel' ? q.y - 1.5 : q.y - 60, y1: k === 'tunnel' ? q.y + 6 : q.y + 5 }); }
+      const gone = displaced(this.game.buildings, s);
+      for (const id of gone) if (!this.game.gone.has(id)) this.lost++;
+    }
+    this.ui.refresh();
+  }
+
+  // ---- Input ----
+  private gestures(canvas: HTMLCanvasElement): void {
+    const reach = (p: Pointer) => (p.touch ? 26 : 14), rig = this.view.rig, d = this.draw;
+    const grab = (p: Pointer): HandleId | null => {
+      let best = p.touch ? 34 : 20, out: HandleId | null = null;
+      for (const id of ['m', 'a', 'b'] as const) { const h = d.hasRoad ? d.handle(id) : null; if (!h) continue; const q = rig.project(h), l = Math.hypot(q.x - p.x, q.y - p.y); if (l < best) { best = l; out = id; } }
+      return out;
+    };
+    let from: Pointer | null = null;
+    attachGestures(canvas, rig, {
+      down: (p) => {
+        from = p;
+        if (this.mode !== 'road') return false;
+        if (d.hasRoad) { this.held = grab(p); return this.held !== null; }
+        this.held = 'new';
+        return true;
+      },
+      move: (p) => {
+        if (this.held === 'new') { if (!d.active) d.begin(from!.x, from!.y, reach(p)); d.extend(p.x, p.y, reach(p)); }
+        else if (this.held) d.drag(this.held, p.x, p.y, reach(p));
+        this.lens = p.touch ? p : null;
+      },
+      up: () => { this.held = null; this.lens = null; d.release(); },
+      abort: () => { const fresh = this.held === 'new'; this.held = null; this.lens = null; if (fresh) d.cancel(); else d.release(); },
+      tap: (p) => {
+        const h = this.held;
+        this.held = null;
+        if (this.mode === 'road') {
+          if (h === 'new') { if (d.active) { d.extend(p.x, p.y, reach(p)); d.release(); } else d.begin(p.x, p.y, reach(p)); } else if (h) { d.sel = h; this.ui.refresh(); }
+          return;
+        }
+        const hit = d.pick(p.x, p.y, p.touch ? 18 : 8);
+        if (!hit) { this.select([]); return; }
+        if (this.mode === 'look') this.select([hit.seg]);
+        else this.select(this.selected.includes(hit.seg) ? this.selected.filter((s) => s !== hit.seg) : [...this.selected, hit.seg]);
+      },
+      hover: (p) => { canvas.style.cursor = this.mode === 'road' ? (d.hasRoad ? (grab(p) ? 'grab' : 'default') : 'crosshair') : 'default'; },
+      tiltWithTwo: () => this.mode === 'look',
+    });
+  }
+  private key(e: KeyboardEvent): void {
+    if (e.target instanceof HTMLInputElement || document.querySelector('dialog[open]')) return;
+    const k = e.key.toLowerCase();
+    if ((e.ctrlKey || e.metaKey) && k === 'z') { e.preventDefault(); if (e.shiftKey) this.redo(); else this.undo(); } else if ((e.ctrlKey || e.metaKey) && k === 'y') { e.preventDefault(); this.redo(); } else if (k === 'escape') { if (this.draw.active) this.draw.cancel(); else this.setMode('look'); } else if (k === 'enter' && this.mode === 'road' && !(e.target instanceof HTMLButtonElement)) this.build();
+    else if (e.target === document.body && k.startsWith('arrow')) this.view.rig.pan(k === 'arrowleft' ? 60 : k === 'arrowright' ? -60 : 0, k === 'arrowup' ? 60 : k === 'arrowdown' ? -60 : 0);
+  }
+
+  // ---- Saving ----
+  private snapshot() { return makeSave(this.game.net, this.game.seed, this.name); }
+  private queueSave(): void { clearTimeout(this.saveTimer); this.saveTimer = window.setTimeout(() => void this.saveNow(), 500); }
+  async saveNow(): Promise<void> {
+    clearTimeout(this.saveTimer);
+    try { await writeSave(this.snapshot()); this.canSave = true; } catch {
+      if (this.canSave) this.ui.toast('This browser is not keeping saves here. Use Menu, then Save a copy to a file.', 7000);
+      this.canSave = false;
+    }
+  }
+  exportFile(): void {
+    const url = URL.createObjectURL(new Blob([JSON.stringify(this.snapshot())], { type: 'application/json' })), a = document.createElement('a');
+    a.href = url;
+    a.download = `${this.name.replace(/[^\p{L}\p{N}]+/gu, '-').toLowerCase()}-${new Date().toISOString().slice(0, 10)}.json`;
+    a.click();
+    setTimeout(() => URL.revokeObjectURL(url), 10000);
+  }
+  /** Replaces the city only after the whole file has been checked. */
+  async importFile(f: File): Promise<void> {
+    try {
+      const r = parseSave(JSON.parse(await f.text()));
+      this.name = r.city.name || DEFAULT_NAME;
+      this.open(new Game(r.city.seed, r.network));
+      this.ui.toast('City opened');
+    } catch (e) { this.ui.toast(e instanceof SaveError ? e.message : 'This file could not be read. Your city is unchanged.', 6000); }
+  }
+  newCity(): void { this.name = DEFAULT_NAME; this.open(new Game(DEFAULT_SEED)); }
+  private open(g: Game): void {
+    this.setMode('look');
+    this.game = g;
+    this.view.load(g);
+    this.draw.setGame(g);
+    this.wire();
+    this.ui.refresh();
+    void this.saveNow();
+  }
+
+  run(): void {
+    let last = performance.now();
+    const loop = (now: number) => {
+      requestAnimationFrame(loop);
+      this.view.frame((now - last) / 1000);
+      last = now;
+      this.ui.track();
+      this.ui.magnify(this.lens);
+    };
+    requestAnimationFrame(loop);
+  }
+}
+
+export async function startApp(canvas: HTMLCanvasElement): Promise<App> {
+  let start: ConstructorParameters<typeof App>[1] = null, note = '';
+  try {
+    const r = await readSave();
+    if (r) start = { seed: r.city.seed, name: r.city.name, net: r.network };
+  } catch (e) { if (e instanceof SaveError) note = `${e.message} It has been set aside and a new city started.`; }
+  const app = new App(canvas, start);
+  try { const q = localStorage.getItem('quality'); if (q === 'low' || q === 'medium' || q === 'high') app.view.setQuality(q); } catch { /* storage may be off */ }
+  if (note) app.ui.toast(note, 7000);
+  app.run();
+  return app;
+}
