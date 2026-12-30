@@ -1,0 +1,65 @@
+import { emptyNetwork, type NetNode, type Network, type Segment } from '../sim/network';
+import { ROAD_TYPES } from '../sim/roadTypes';
+import type { P2 } from '../sim/curve';
+
+export const SAVE_VERSION = 1;
+
+/** Where a long-distance route will join this city's network. Used from Stage 7. */
+export interface Gateway { id: number; mode: string; node: number }
+export interface CitySave {
+  id: number; name: string;
+  /** Position of the city's local origin in the world. */
+  origin: P2;
+  seed: number;
+  network: { nextId: number; nodes: NetNode[]; segs: Segment[] };
+  gateways: Gateway[];
+}
+export interface Save { app: 'city-world'; version: number; savedAt: string; mode: 'sandbox' | 'challenge'; activeCity: number; cities: CitySave[] }
+
+export function packNetwork(n: Network): CitySave['network'] {
+  return { nextId: n.nextId, nodes: [...n.nodes.values()], segs: [...n.segs.values()] };
+}
+
+export function makeSave(net: Network, seed: number, name: string, now = new Date()): Save {
+  return {
+    app: 'city-world', version: SAVE_VERSION, savedAt: now.toISOString(), mode: 'sandbox', activeCity: 1,
+    cities: [{ id: 1, name, origin: { x: 0, z: 0 }, seed, network: packNetwork(net), gateways: [] }],
+  };
+}
+
+/** migrations[n] turns a version n save into version n + 1. */
+const migrations: Record<number, (s: Record<string, unknown>) => Record<string, unknown>> = {};
+
+export class SaveError extends Error {}
+const num = (v: unknown): v is number => typeof v === 'number' && Number.isFinite(v);
+const pt = (v: unknown): boolean => typeof v === 'object' && v !== null && num((v as P2).x) && num((v as P2).z);
+
+/** Checks a save completely before anything is replaced. Throws SaveError with a message for the player. */
+export function parseSave(raw: unknown): { save: Save; city: CitySave; network: Network } {
+  let s = raw as Record<string, unknown>;
+  if (typeof s !== 'object' || s === null || s['app'] !== 'city-world' || !num(s['version'])) throw new SaveError('This is not a City World save file.');
+  if ((s['version'] as number) > SAVE_VERSION) throw new SaveError('This save was made by a newer version of the game.');
+  while ((s['version'] as number) < SAVE_VERSION) {
+    const m = migrations[s['version'] as number];
+    if (!m) throw new SaveError('This save is too old to open.');
+    s = m(s);
+  }
+  const save = s as unknown as Save, bad = () => new SaveError('This save file is damaged.');
+  const city = Array.isArray(save.cities) ? save.cities.find((c) => c?.id === save.activeCity) : undefined;
+  if (!city || !num(city.seed) || !city.network || !Array.isArray(city.network.nodes) || !Array.isArray(city.network.segs)) throw bad();
+  const nodes = new Map<number, NetNode>(), segs = new Map<number, Segment>();
+  let top = emptyNetwork().nextId;
+  for (const n of city.network.nodes) {
+    if (!n || !num(n.id) || !pt(n) || !num(n.y)) throw bad();
+    nodes.set(n.id, n);
+    top = Math.max(top, n.id + 1);
+  }
+  for (const g of city.network.segs) {
+    if (!g || !num(g.id) || g.mode !== 'road' || !Object.hasOwn(ROAD_TYPES, g.type) || !nodes.has(g.a) || !nodes.has(g.b)
+      || !Array.isArray(g.c) || g.c.length !== 4 || !g.c.every(pt) || !Array.isArray(g.ys) || g.ys.length < 2 || !g.ys.every(num)
+      || !['auto', 'beam', 'arch', 'cable'].includes(g.bridge)) throw bad();
+    segs.set(g.id, g);
+    top = Math.max(top, g.id + 1);
+  }
+  return { save, city, network: { nodes, segs, nextId: top } };
+}

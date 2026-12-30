@@ -1,0 +1,53 @@
+import { pathOf, type Network } from './network';
+import { kindAt, type Interval } from './profile';
+import { halfWidth } from './roadTypes';
+
+/**
+ * 3D space reservation: who occupies a patch of ground between two heights.
+ * Routes can share land with other things as long as their height ranges do not meet.
+ */
+export interface Reservation { owner: number; x: number; z: number; r: number; y0: number; y1: number }
+const CELL = 48;
+
+export class Space {
+  private readonly grid = new Map<number, Reservation[]>();
+  private maxR = 0;
+  private key(ix: number, iz: number) { return ix * 100003 + iz; }
+
+  add(e: Reservation): void {
+    this.maxR = Math.max(this.maxR, e.r);
+    const k = this.key(Math.floor(e.x / CELL), Math.floor(e.z / CELL)), l = this.grid.get(k);
+    if (l) l.push(e); else this.grid.set(k, [e]);
+  }
+
+  /** The first reservation meeting a cylinder, or undefined when the space is free. */
+  hit(x: number, z: number, r: number, y0: number, y1: number, ignore?: number): Reservation | undefined {
+    const R = r + this.maxR;
+    for (let ix = Math.floor((x - R) / CELL); ix <= Math.floor((x + R) / CELL); ix++) {
+      for (let iz = Math.floor((z - R) / CELL); iz <= Math.floor((z + R) / CELL); iz++) {
+        for (const e of this.grid.get(this.key(ix, iz)) ?? []) {
+          if (e.owner !== ignore && e.y1 > y0 && e.y0 < y1 && Math.hypot(e.x - x, e.z - z) < e.r + r) return e;
+        }
+      }
+    }
+    return undefined;
+  }
+}
+
+export function reserveNetwork(net: Network, st: ReadonlyMap<number, Interval[]>): Space {
+  const space = new Space();
+  for (const seg of net.segs.values()) {
+    const p = pathOf(seg), w = halfWidth(seg.type), iv = st.get(seg.id)!;
+    let last = -Infinity;
+    for (const q of p.pts) {
+      if (q.s - last < w * 0.7 && q.s < p.length) continue;
+      last = q.s;
+      const k = kindAt(iv, q.s);
+      space.add({
+        owner: seg.id, x: q.x, z: q.z, r: w + 1,
+        y0: k === 'bridge' ? q.y - 2 : k === 'tunnel' ? q.y - 1.5 : q.y - 60, y1: k === 'tunnel' ? q.y + 6 : q.y + 5,
+      });
+    }
+  }
+  return space;
+}
