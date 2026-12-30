@@ -78,7 +78,7 @@ export class Terrain {
       h = dc > 0 ? Math.min(h, sea) : lerp(h, Math.min(h, beach), smoothstep(-330, -110, dc));
       if (dc > 1400) {
         const isle = fbm(x / 1500, z / 1500, s + 91, 4);
-        h = Math.max(h, (isle - 0.6) * 420 * smoothstep(1400, 3200, dc));
+        h = Math.max(h, -26 + smoothstep(1400, 3200, dc) * ((isle - 0.6) * 420 + 26));
       }
     }
     return h;

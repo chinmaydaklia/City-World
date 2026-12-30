@@ -1,0 +1,65 @@
+import * as THREE from 'three';
+import { halfWidth } from '../sim/roadTypes';
+import type { Plan } from '../sim/plan';
+import { pathOf, type PathPoint, type Segment } from '../sim/network';
+import type { Terrain } from '../sim/terrain';
+
+const OK = new THREE.Color(0x2fc4b2), WARN = new THREE.Color(0xf2a93b), BAD = new THREE.Color(0xef4b3f), PICK = new THREE.Color(0x2fc4b2), KILL = new THREE.Color(0xef4b3f);
+
+/** See-through ribbon for the road being drawn, and outlines for roads that are picked. */
+export class Preview {
+  readonly group = new THREE.Group();
+  private readonly ribbon = this.mesh(0.62);
+  private readonly drops: THREE.LineSegments;
+  private readonly pick = this.mesh(0.45);
+  constructor(private readonly terrain: Terrain) {
+    this.drops = new THREE.LineSegments(new THREE.BufferGeometry(), new THREE.LineBasicMaterial({ color: 0xffffff, transparent: true, opacity: 0.65, depthTest: false, fog: false }));
+    this.drops.frustumCulled = false; this.drops.renderOrder = 8;
+    this.group.add(this.drops, this.ribbon, this.pick);
+  }
+  private mesh(opacity: number): THREE.Mesh {
+    const m = new THREE.Mesh(new THREE.BufferGeometry(), new THREE.MeshBasicMaterial({ vertexColors: true, transparent: true, opacity, depthTest: false, depthWrite: false, side: THREE.DoubleSide, fog: false, toneMapped: false }));
+    m.frustumCulled = false; m.renderOrder = 9; m.visible = false;
+    return m;
+  }
+  private fill(m: THREE.Mesh, lists: { pts: readonly PathPoint[]; w: number; col: (s: number) => THREE.Color }[]): void {
+    const pos: number[] = [], col: number[] = [], idx: number[] = [];
+    for (const l of lists) l.pts.forEach((p, i) => {
+      const c = l.col(p.s), b = pos.length / 3;
+      for (const o of [-l.w, l.w]) { pos.push(p.x - p.tz * o, p.y + 0.35, p.z + p.tx * o); col.push(c.r, c.g, c.b); }
+      if (i) idx.push(b - 2, b - 1, b, b - 1, b + 1, b);
+    });
+    m.geometry.dispose();
+    m.geometry = new THREE.BufferGeometry();
+    m.geometry.setAttribute('position', new THREE.Float32BufferAttribute(pos, 3));
+    m.geometry.setAttribute('color', new THREE.Float32BufferAttribute(col, 3));
+    m.geometry.setIndex(idx);
+    m.visible = idx.length > 0;
+  }
+  plan(p: Plan | null): void {
+    this.ribbon.visible = this.drops.visible = p !== null;
+    if (!p) return;
+    const all = p.issues.some((i) => i.level === 'block' && i.s0 === undefined);
+    const colour = (s: number) => {
+      if (all) return BAD;
+      const hit = p.issues.filter((i) => i.s0 !== undefined && s >= i.s0 && s <= i.s1!);
+      return hit.some((i) => i.level === 'block') ? BAD : hit.length ? WARN : OK;
+    };
+    this.fill(this.ribbon, [{ pts: p.path.pts, w: halfWidth(p.draft.type), col: colour }]);
+    // Lines down to the ground make height readable.
+    const v: number[] = [];
+    let last = -99;
+    for (const q of p.path.pts) {
+      const g = Math.max(0, this.terrain.heightAt(q.x, q.z));
+      if (q.s - last < 18 || Math.abs(q.y - g) < 2) continue;
+      last = q.s;
+      v.push(q.x, q.y, q.z, q.x, g, q.z);
+    }
+    this.drops.geometry.dispose();
+    this.drops.geometry = new THREE.BufferGeometry();
+    this.drops.geometry.setAttribute('position', new THREE.Float32BufferAttribute(v, 3));
+  }
+  picked(segs: Segment[], kill: boolean): void {
+    this.fill(this.pick, segs.map((s) => ({ pts: pathOf(s).pts, w: halfWidth(s.type) + 0.4, col: () => (kill ? KILL : PICK) })));
+  }
+}

@@ -1,0 +1,396 @@
+import { armsOf, pathAt, pathOf, type Arm, type NetNode, type Network, type Path, type PathPoint, type Segment } from '../sim/network';
+import { kindAt, type Interval } from '../sim/profile';
+import { halfWidth, ROAD_TYPES, type RoadType } from '../sim/roadTypes';
+import type { Space } from '../sim/space';
+import type { Terrain } from '../sim/terrain';
+import { Geo, K, type Kind, type V3 } from './geo';
+
+const C = {
+  asphalt: 0x6b6c6d, highway: 0x767777, lane: 0x7a746a, paving: 0x9a948a, kerb: 0xb4b0a6, verge: 0x5f5a3d, concrete: 0xb0aca2, pier: 0xa39f95,
+  white: 0xf1efe6, yellow: 0xe3b341, grass: 0x4a5f2a, rail: 0xa9adb0, arch: 0x8f3f35, pylon: 0xd2cdc1, cable: 0xdedcd4, dark: 0x17181a, post: 0x4a4f54,
+};
+export const PARAPET = 0.25;
+const KERB = 0.16;
+
+export interface Lamp { x: number; y: number; z: number; rx: number; rz: number }
+export interface Part { solid: Geo; marks: Geo; ghost: Geo; lamps: Lamp[] }
+const part = (): Part => ({ solid: new Geo(), marks: new Geo(), ghost: new Geo(), lamps: [] });
+
+type Strip = [number, number, number, number, number, Kind];
+const at = (p: PathPoint, o: number, h: number): V3 => ({ x: p.x - p.tz * o, y: p.y + h, z: p.z + p.tx * o });
+
+/** Path points between two distances, leaving out ones that add nothing. */
+function slices(path: Path, s0: number, s1: number): PathPoint[] {
+  const out = [pathAt(path, s0)];
+  let slope = NaN;
+  for (let i = 1; i < path.pts.length; i++) {
+    const p = path.pts[i]!, prev = path.pts[i - 1]!;
+    if (p.s <= s0 + 0.5) continue;
+    if (p.s >= s1 - 0.5) break;
+    const l = out[out.length - 1]!, next = path.pts[i + 1] ?? p;
+    const g = (p.y - prev.y) / (p.s - prev.s), g2 = (next.y - p.y) / (next.s - p.s || 1);
+    if (Number.isNaN(slope)) slope = g;
+    if (l.tx * next.tx + l.tz * next.tz < 0.9995 || Math.abs(g2 - slope) > 0.004 || p.s - l.s > 40) { out.push(p); slope = g2; }
+  }
+  out.push(pathAt(path, s1));
+  return out;
+}
+
+/** Sweeps a cross-section along a road. Sections run clockwise so that faces point outwards. */
+function sweep(g: Geo, sl: PathPoint[], strips: Strip[], dim?: (i: number) => number): void {
+  for (const [o0, h0, o1, h1, col, kind] of strips) {
+    const l = Math.hypot(o1 - o0, h1 - h0) || 1, no = -(h1 - h0) / l, nh = (o1 - o0) / l, base = g.count;
+    sl.forEach((p, i) => {
+      const a = at(p, o0, h0), b = at(p, o1, h1), nx = -p.tz * no, nz = p.tx * no, k = dim ? dim(i) : 1;
+      g.v(a.x, a.y, a.z, nx, nh, nz, col, kind, k); g.v(b.x, b.y, b.z, nx, nh, nz, col, kind, k);
+    });
+    for (let i = 0; i < sl.length - 1; i++) { const a = base + i * 2; g.tri(a, a + 1, a + 2); g.tri(a + 1, a + 3, a + 2); }
+  }
+}
+
+function section(t: RoadType, bridge: boolean): Strip[] {
+  const c = t.carriage / 2, w = c + t.footpath, col = t.id === 'highway' || t.id === 'ramp' ? C.highway : t.id === 'lane' ? C.lane : C.asphalt;
+  const top = t.footpath ? KERB : 0, out: Strip[] = [];
+  if (bridge) {
+    const e = w + PARAPET, low = Math.max(1.5, Math.min(2.3, w * 0.2));
+    out.push([-w * 0.55, -low, -e, -0.55, C.concrete, K.concrete], [-e, -0.55, -e, 1.05, C.concrete, K.concrete], [-e, 1.05, -w, 1.05, C.concrete, K.concrete], [-w, 1.05, -w, top, C.concrete, K.concrete]);
+    out.push([w, top, w, 1.05, C.concrete, K.concrete], [w, 1.05, e, 1.05, C.concrete, K.concrete], [e, 1.05, e, -0.55, C.concrete, K.concrete], [e, -0.55, w * 0.55, -low, C.concrete, K.concrete], [w * 0.55, -low, -w * 0.55, -low, C.pier, K.concrete]);
+  } else {
+    out.push([-w - 1.7, -1.35, -w - 0.35, top - 0.03, C.verge, K.grass], [-w - 0.35, top - 0.03, -w, top, C.verge, K.grass]);
+    out.push([w, top, w + 0.35, top - 0.03, C.verge, K.grass], [w + 0.35, top - 0.03, w + 1.7, -1.35, C.verge, K.grass]);
+    if (t.barrier) for (const o of [-w + 0.25, w - 0.25]) out.push([o, 0.75, o, 0.42, C.rail, K.metal], [o, 0.42, o, 0.75, C.rail, K.metal]);
+  }
+  if (t.footpath) {
+    out.push([-w, KERB, -c - 0.18, KERB, C.paving, K.paving], [-c - 0.18, KERB, -c, KERB, C.kerb, K.concrete], [-c, KERB, -c, 0, C.kerb, K.concrete]);
+    out.push([c, 0, c, KERB, C.kerb, K.concrete], [c, KERB, c + 0.18, KERB, C.kerb, K.concrete], [c + 0.18, KERB, w, KERB, C.paving, K.paving]);
+  }
+  out.push([-c, 0, c, 0, col, K.asphalt]);
+  return out;
+}
+
+function median(t: RoadType): Strip[] {
+  const m = t.median / 2;
+  if (!m) return [];
+  if (t.barrier) return [[-0.32, 0, -0.12, 0.85, C.concrete, K.concrete], [-0.12, 0.85, 0.12, 0.85, C.concrete, K.concrete], [0.12, 0.85, 0.32, 0, C.concrete, K.concrete]];
+  return [[-m, 0, -m, 0.2, C.kerb, K.concrete], [-m, 0.2, -m + 0.2, 0.2, C.kerb, K.concrete], [-m + 0.2, 0.2, m - 0.2, 0.2, C.grass, K.grass], [m - 0.2, 0.2, m, 0.2, C.kerb, K.concrete], [m, 0.2, m, 0, C.kerb, K.concrete]];
+}
+
+function line(g: Geo, path: Path, s0: number, s1: number, o: number, w: number, dash = 0, gap = 0, col = C.white): void {
+  const strip: Strip[] = [[o - w / 2, 0.03, o + w / 2, 0.03, col, K.paint]];
+  if (s1 - s0 < 1) return;
+  if (!dash) { sweep(g, slices(path, s0, s1), strip); return; }
+  for (let s = s0 + gap / 2; s + dash < s1; s += dash + gap) sweep(g, [pathAt(path, s), pathAt(path, s + dash / 2), pathAt(path, s + dash)], strip);
+}
+
+export interface SegInput {
+  seg: Segment; iv: readonly Interval[]; trimA: number; trimB: number;
+  /** Junctions with three or more roads get stop lines, and crossings where there are footpaths. */
+  busyA: boolean; busyB: boolean; space: Space; terrain: Terrain;
+}
+
+export function segmentPart(inp: SegInput): Part {
+  const { seg, iv, trimA, trimB } = inp, t = ROAD_TYPES[seg.type], path = pathOf(seg), L = path.length, out = part();
+  const S0 = trimA, S1 = L - trimB, w = halfWidth(seg.type), c = t.carriage / 2;
+  for (const i of iv) {
+    const s0 = Math.max(S0, i.s0), s1 = Math.min(S1, i.s1);
+    if (i.kind === 'tunnel') { if (s1 > s0) tunnel(out, path, s0, s1, i, t, L); continue; }
+    if (s1 - s0 < 0.05) continue;
+    const sl = slices(path, s0, s1);
+    sweep(out.solid, sl, section(t, i.kind === 'bridge'));
+    const m0 = s0 === S0 && inp.busyA ? s0 + 7 : s0, m1 = s1 === S1 && inp.busyB ? s1 - 7 : s1;
+    if (t.median && m1 - m0 > 4) sweep(out.solid, slices(path, m0, m1), median(t));
+    if (i.kind === 'bridge') bridge(out, inp, i, s0, s1, w);
+    marks(out.marks, path, s0, s1, m0, m1, t, c);
+    if (t.barrier && i.kind === 'open') for (let s = s0 + 2; s < s1; s += 4) for (const o of [-w + 0.25, w - 0.25]) { const p = pathAt(path, s), q = at(p, o, 0); out.solid.box(q.x, q.z, q.y - 0.2, q.y + 0.72, p.tx, p.tz, 0.12, 0.12, C.post, K.metal); }
+  }
+  // Stop lines and pedestrian crossings.
+  for (const [busy, end] of [[inp.busyA, 0], [inp.busyB, 1]] as const) {
+    if (!busy || S1 - S0 < 14) continue;
+    const s = (d: number) => (end ? S1 - d : S0 + d);
+    if (kindAt(iv, s(1)) === 'tunnel') continue;
+    if (t.footpath) {
+      const a = pathAt(path, s(1)), b = pathAt(path, s(3.6));
+      for (let o = -c + 0.6; o < c - 0.3; o += 1.05) {
+        const q = [at(a, o, 0.03), at(a, o + 0.5, 0.03), at(b, o + 0.5, 0.03), at(b, o, 0.03)] as const;
+        if (end) out.marks.quad(q[3], q[2], q[1], q[0], C.white, K.paint); else out.marks.quad(q[0], q[1], q[2], q[3], C.white, K.paint);
+      }
+    }
+    // Traffic keeps left, so it arrives on the right-hand side of a road leaving the junction.
+    if (t.oneWay && end === 0) continue;
+    const m = t.median / 2, [o0, o1] = t.oneWay ? [-c + 0.2, c - 0.2] : end ? [-c + 0.2, -m] : [m, c - 0.2];
+    const a = pathAt(path, Math.min(s(4.6), s(5.05))), b = pathAt(path, Math.max(s(4.6), s(5.05)));
+    out.marks.quad(at(a, o0, 0.03), at(a, o1, 0.03), at(b, o1, 0.03), at(b, o0, 0.03), C.white, K.paint);
+  }
+  // Street lamps.
+  if (t.id !== 'lane' && t.id !== 'ramp') {
+    const two = t.lanes > 2, step = 36;
+    let k = 0;
+    for (let s = S0 + 9; s < S1 - 6; s += step / (two ? 1 : 1.3), k++) {
+      if (kindAt(iv, s) === 'tunnel') continue;
+      const p = pathAt(path, s);
+      for (const side of two ? [-1, 1] : [k % 2 ? 1 : -1]) {
+        const q = at(p, side * (t.footpath ? c + 0.6 : w + (kindAt(iv, s) === 'bridge' ? 0.1 : 0.4)), 0);
+        out.lamps.push({ ...q, rx: p.tz * side, rz: -p.tx * side });
+      }
+    }
+  }
+  return out;
+}
+
+function marks(g: Geo, path: Path, s0: number, s1: number, m0: number, m1: number, t: RoadType, c: number): void {
+  if (t.id === 'lane') return;
+  if (t.barrier) {
+    const edge = c - 1.1;
+    line(g, path, s0, s1, -edge, 0.18); line(g, path, s0, s1, edge, 0.18);
+    if (t.id === 'highway') {
+      line(g, path, s0, s1, -1.5, 0.18, 0, 0, C.yellow); line(g, path, s0, s1, 1.5, 0.18, 0, 0, C.yellow);
+      line(g, path, s0, s1, -(edge + 1.5) / 2, 0.16, 4, 8); line(g, path, s0, s1, (edge + 1.5) / 2, 0.16, 4, 8);
+    }
+  } else if (t.id === 'avenue') {
+    const mid = (c + t.median / 2) / 2;
+    line(g, path, m0, m1, -mid, 0.14, 3, 6); line(g, path, m0, m1, mid, 0.14, 3, 6);
+    line(g, path, s0, s1, -c + 0.35, 0.12); line(g, path, s0, s1, c - 0.35, 0.12);
+  } else line(g, path, m0, m1, 0, 0.14, t.oneWay ? 3 : 4, t.oneWay ? 6 : 4);
+  if (t.oneWay) for (let s = s0 + 22; s < s1 - 10; s += 60) for (const o of t.lanes === 1 ? [0] : [-c / 2, c / 2]) {
+    const p = pathAt(path, s), q = pathAt(path, s + 2.4), r = pathAt(path, s + 4.4);
+    g.quad(at(p, o - 0.12, 0.03), at(p, o + 0.12, 0.03), at(q, o + 0.12, 0.03), at(q, o - 0.12, 0.03), C.white, K.paint);
+    g.quad(at(q, o - 0.55, 0.03), at(q, o + 0.55, 0.03), at(r, o + 0.02, 0.03), at(r, o - 0.02, 0.03), C.white, K.paint);
+  }
+}
+
+/** Chooses a style to suit the water it crosses. */
+export function autoBridge(path: Path, i: Interval, terrain: Terrain): { style: 'beam' | 'arch' | 'cable'; a: number; b: number } {
+  let a = 0, b = 0, run = -1;
+  for (let s = i.s0; s <= i.s1 + 5; s += 5) {
+    const p = pathAt(path, Math.min(s, i.s1)), wet = s <= i.s1 && terrain.heightAt(p.x, p.z) < 0.4;
+    if (wet && run < 0) run = s;
+    if (!wet && run >= 0) { if (s - run > b - a) { a = run; b = s; } run = -1; }
+  }
+  const span = b - a;
+  return { style: span > 130 ? 'cable' : span > 45 ? 'arch' : 'beam', a, b };
+}
+
+function bridge(out: Part, inp: SegInput, i: Interval, s0: number, s1: number, w: number): void {
+  const { seg, terrain, space } = inp, path = pathOf(seg), g = out.solid, len = i.s1 - i.s0;
+  const auto = autoBridge(path, i, terrain), style = seg.bridge === 'auto' ? auto.style : seg.bridge;
+  const mid = auto.b > auto.a ? (auto.a + auto.b) / 2 : (i.s0 + i.s1) / 2;
+  let from = Infinity, to = -Infinity;
+  if (style !== 'beam' && len > 30) {
+    const span = Math.min(len - 4, Math.max(style === 'arch' ? 50 : 130, (auto.b - auto.a) * (style === 'arch' ? 1.15 : 1.25)));
+    const m = Math.min(i.s1 - span / 2 - 2, Math.max(i.s0 + span / 2 + 2, mid));
+    from = m - span / 2; to = m + span / 2;
+    if (style === 'arch') arch(g, path, from, to, w, terrain); else cable(g, path, i, from, to, w, terrain);
+  }
+  // Piers, moved or left out where they would stand on another road.
+  const step = 32, n = Math.max(1, Math.round(len / step));
+  for (let k = n > 1 || len > 24 ? 0 : 1; k <= n; k++) {
+    const want = i.s0 + (len * k) / n;
+    for (const shift of [0, 7, -7, 13, -13]) {
+      const s = want + shift;
+      if (s < Math.max(s0 + 1, i.s0 + 1) || s > Math.min(s1 - 1, i.s1 - 1) || (s > from - 6 && s < to + 6)) continue;
+      const p = pathAt(path, s), y = terrain.heightAt(p.x, p.z), top = p.y - Math.max(1.5, Math.min(2.3, w * 0.2));
+      if (top - y < 1.2) break;
+      if (space.hit(p.x, p.z, w * 0.5 + 0.6, Math.min(y, p.y - 1) - 1, p.y - 2.6, seg.id)) continue;
+      pier(g, p, y, top, w);
+      break;
+    }
+  }
+}
+
+function pier(g: Geo, p: PathPoint, ground: number, top: number, w: number): void {
+  const tall = top - ground, r = Math.min(1.5, 0.62 + tall * 0.018 + w * 0.03);
+  if (w > 5) {
+    g.box(p.x, p.z, top - 1.1, top + 0.25, p.tx, p.tz, 1.7, w * 1.25, C.pier, K.concrete);
+    for (const o of w > 9 ? [-w * 0.42, w * 0.42] : [0]) { const q = at(p, o, 0); g.cylinder(q.x, q.z, ground - 4, top - 1, r * 1.12, r, C.pier, K.concrete); }
+  } else g.cylinder(p.x, p.z, ground - 4, top + 0.25, r * 1.1, r, C.pier, K.concrete);
+}
+
+function arch(g: Geo, path: Path, s0: number, s1: number, w: number, terrain: Terrain): void {
+  const span = s1 - s0, rise = span * 0.19, n = Math.max(10, Math.round(span / 7)), h = (k: number) => { const u = k / n; return 4 * rise * u * (1 - u); };
+  const o = w + 0.75;
+  for (const side of [-o, o]) {
+    let prev: V3 | null = null;
+    for (let k = 0; k <= n; k++) {
+      const p = pathAt(path, s0 + (span * k) / n), q = at(p, side, h(k) - 0.3);
+      if (prev) g.rod(prev, q, 0.62, C.arch, K.metal);
+      if (k > 0 && k < n && h(k) > 1.6) g.rod(at(p, side, -0.4), q, 0.08, C.cable, K.metal);
+      prev = q;
+    }
+  }
+  for (let k = 1; k < n; k++) if (h(k) > 6.8) { const p = pathAt(path, s0 + (span * k) / n); g.rod(at(p, -o, h(k) - 0.3), at(p, o, h(k) - 0.3), 0.3, C.arch, K.metal); }
+  for (const s of [s0, s1]) {
+    const p = pathAt(path, s), y = Math.min(terrain.heightAt(p.x, p.z), p.y - 2);
+    g.box(p.x, p.z, y - 4, p.y - 1.4, p.tx, p.tz, 3.2, o * 2 + 2.2, C.pier, K.concrete);
+  }
+}
+
+function cable(g: Geo, path: Path, i: Interval, s0: number, s1: number, w: number, terrain: Terrain): void {
+  const span = s1 - s0, tall = Math.max(18, span * 0.24), o = w + 0.9;
+  for (const [s, out] of [[s0, -1], [s1, 1]] as const) {
+    const p = pathAt(path, s), y = Math.min(terrain.heightAt(p.x, p.z), p.y - 2);
+    for (const side of [-1, 1]) {
+      const foot = at(p, side * (o + 1.6), 0), neck = at(p, side * (o + 0.4), 0), head = at(p, side * 1.3, tall * 0.72);
+      g.rod({ ...foot, y: y - 4 }, neck, 1.15, C.pylon, K.concrete);
+      g.rod(neck, head, 0.95, C.pylon, K.concrete);
+    }
+    g.box(p.x, p.z, p.y + tall * 0.7, p.y + tall, p.tx, p.tz, 2, 3.4, C.pylon, K.concrete);
+    g.rod(at(p, -o - 1, -1.6), at(p, o + 1, -1.6), 0.9, C.pylon, K.concrete);
+    const back = Math.min(span * 0.46, out < 0 ? s0 - i.s0 : i.s1 - s1), n = Math.max(5, Math.round(span / 18));
+    for (let k = 1; k <= n; k++) {
+      const f = k / n, top = at(p, 0, tall * (0.74 + 0.24 * f));
+      for (const [dir, reach] of [[-out, span * 0.485], [out, back]] as const) {
+        if (reach < 12) continue;
+        const q = pathAt(path, s + dir * reach * f);
+        for (const side of [-w - 0.12, w + 0.12]) g.rod(top, at(q, side, 0.9), 0.075, C.cable, K.metal);
+      }
+    }
+  }
+}
+
+const HOOD = 30, HEAD = 6.4;
+function tunnel(out: Part, path: Path, s0: number, s1: number, i: Interval, t: RoadType, L: number): void {
+  const w = halfWidth(t.id), e = w + 1.1, len = s1 - s0;
+  sweep(out.ghost, slices(path, s0, s1), [[-w, 0, w, 0, 0x7fd0e8, K.paint], [-w, 0, -w, 5, 0x3f8fb0, K.paint], [w, 5, w, 0, 0x3f8fb0, K.paint]]);
+  for (const end of [0, 1]) {
+    // Only where the tunnel meets open road, not where it carries on into the next piece.
+    if (end ? i.s1 >= L - 0.01 : i.s0 <= 0.01) continue;
+    const g = out.solid, deep = Math.min(PORTAL_DEPTH, len * 0.45), hood = Math.min(HOOD, len * 0.48);
+    const face = end ? s1 : s0, a = end ? s1 - deep : s0, b = end ? s1 : s0 + deep;
+    const sl = Array.from({ length: 7 }, (_, k) => pathAt(path, a + ((b - a) * k) / 6));
+    const fade = (k: number) => { const f = end ? k / 6 : 1 - k / 6; return 0.05 + 0.75 * f * f; };
+    sweep(g, sl, section(t, false).filter((q) => q[5] !== K.grass && q[5] !== K.metal), fade);
+    sweep(g, sl, [[-w, HEAD - 0.9, -w, 0, C.concrete, K.concrete], [w, 0, w, HEAD - 0.9, C.concrete, K.concrete], [w, HEAD - 0.9, -w, HEAD - 0.9, C.concrete, K.concrete]], fade);
+    const p = pathAt(path, end ? a : b), back = [at(p, -w, 0), at(p, w, 0), at(p, w, HEAD), at(p, -w, HEAD)] as const;
+    if (end) g.quad(back[0], back[1], back[2], back[3], C.dark, K.concrete, 0.1); else g.quad(back[3], back[2], back[1], back[0], C.dark, K.concrete, 0.1);
+    // Hood and face.
+    const h0 = end ? s1 - hood : s0, h1 = end ? s1 : s0 + hood, hs = slices(path, h0, h1);
+    sweep(g, hs, [[-e, -2, -e, HEAD, C.concrete, K.concrete], [-e, HEAD, e, HEAD, C.grass, K.grass], [e, HEAD, e, -2, C.concrete, K.concrete]]);
+    const f = pathAt(path, face), dir = end ? 1 : -1;
+    const ring = (o0: number, y0: number, o1: number, y1: number) => {
+      const q = [at(f, o0, y0), at(f, o1, y0), at(f, o1, y1), at(f, o0, y1)] as const;
+      if (dir > 0) g.quad(q[3], q[2], q[1], q[0], C.concrete, K.concrete); else g.quad(q[0], q[1], q[2], q[3], C.concrete, K.concrete);
+    };
+    ring(-e, -2, -w, HEAD); ring(w, -2, e, HEAD); ring(-w, HEAD - 0.9, w, HEAD);
+    // Wing walls hold back the cutting.
+    for (const side of [-1, 1]) {
+      const n = 5;
+      for (let k = 0; k < n; k++) {
+        const s = face + dir * (k * 3.4 + 1.7);
+        if (s < 1 || s > path.length - 1) continue;
+        const q = pathAt(path, s), r = at(q, side * (e - 0.35 + k * 0.32), 0);
+        g.box(r.x, r.z, q.y - 2, q.y + HEAD - 0.4 - k * 1.15, q.tx, q.tz, 3.6, 0.55, C.concrete, K.concrete);
+      }
+    }
+  }
+}
+const PORTAL_DEPTH = 13;
+
+// ---------------- Junctions ----------------
+
+export interface Junction { node: NetNode; arms: ArmView[]; plain: boolean }
+export interface ArmView { arm: Arm; ang: number; trim: number; c: number; w: number }
+
+/** Works out how far back each road stops to leave room for the junction. */
+export function junctionOf(net: Network, node: NetNode): Junction {
+  const arms = armsOf(net, node.id).map((arm): ArmView => ({ arm, ang: Math.atan2(arm.dz, arm.dx), trim: 0, c: ROAD_TYPES[arm.seg.type].carriage / 2, w: halfWidth(arm.seg.type) })).sort((a, b) => a.ang - b.ang);
+  if (arms.length < 2) return { node, arms, plain: true };
+  if (arms.length === 2) {
+    const [a, b] = arms as [ArmView, ArmView];
+    if (a.arm.seg.type === b.arm.seg.type && a.arm.dx * b.arm.dx + a.arm.dz * b.arm.dz < -0.998) return { node, arms, plain: true };
+  }
+  arms.forEach((a, i) => {
+    const b = arms[(i + 1) % arms.length]!;
+    let th = b.ang - a.ang;
+    if (th <= 0) th += Math.PI * 2;
+    const round = arms.length === 2 ? 2 : Math.min(7, 2.5 + (a.c + b.c) * 0.22);
+    if (th < Math.PI * 0.97) {
+      const s = Math.sin(th), c = Math.cos(th);
+      a.trim = Math.max(a.trim, (b.w + a.w * c) / s + round);
+      b.trim = Math.max(b.trim, (a.w + b.w * c) / s + round);
+    } else { a.trim = Math.max(a.trim, round); b.trim = Math.max(b.trim, round); }
+  });
+  for (const a of arms) a.trim = Math.min(a.trim, pathOf(a.arm.seg).length * 0.42);
+  return { node, arms, plain: false };
+}
+
+/** Edge of an arm at its trim, on the side `o` to the right of someone leaving the junction. */
+function mouth(a: ArmView, o: number, h: number): V3 {
+  const p = pathOf(a.arm.seg), q = pathAt(p, a.arm.atA ? a.trim : p.length - a.trim), k = a.arm.atA ? 1 : -1;
+  return at(q, o * k, h);
+}
+
+export function junctionPart(j: Junction, kindOf: (a: ArmView) => string, terrain: Terrain): Part {
+  const out = part(), { node, arms } = j;
+  if (j.plain) {
+    const a = arms[0];
+    if (arms.length === 1 && a && kindOf(a) !== 'tunnel') {
+      // Rounded end to a road that stops here.
+      const g = out.solid, foot = ROAD_TYPES[a.arm.seg.type].footpath, n = 12, base = Math.atan2(a.arm.dz, a.arm.dx) + Math.PI / 2;
+      const P = (r: number, k: number, h: number): V3 => { const an = base + (Math.PI * k) / n; return { x: node.x + Math.cos(an) * r, y: node.y + h, z: node.z + Math.sin(an) * r }; };
+      const k0 = foot ? KERB : 0;
+      for (let k = 0; k < n; k++) {
+        const o = { x: node.x, y: node.y, z: node.z };
+        g.quad(o, P(a.c, k + 1, 0), P(a.c, k, 0), o, C.asphalt, K.asphalt);
+        if (foot) { g.quad(P(a.c, k, 0), P(a.c, k + 1, 0), P(a.c, k + 1, KERB), P(a.c, k, KERB), C.kerb, K.concrete); g.quad(P(a.c, k, KERB), P(a.c, k + 1, KERB), P(a.w, k + 1, KERB), P(a.w, k, KERB), C.paving, K.paving); }
+        const br = kindOf(a) === 'bridge';
+        g.quad(P(a.w, k, k0), P(a.w, k + 1, k0), P(a.w + (br ? 0 : 1.6), k + 1, -1.5), P(a.w + (br ? 0 : 1.6), k, -1.5), br ? C.concrete : C.verge, br ? K.concrete : K.grass);
+        if (br) for (const s of [0, 1]) g.quad(P(a.w, k + (s ? 0 : 1), k0), P(a.w, k + (s ? 1 : 0), k0), P(a.w, k + (s ? 1 : 0), 1.05), P(a.w, k + (s ? 0 : 1), 1.05), C.concrete, K.concrete);
+      }
+    }
+    return out;
+  }
+  const g = out.solid, up = arms.some((a) => kindOf(a) === 'bridge'), inner: V3[] = [], rim: V3[] = [];
+  arms.forEach((a, i) => {
+    const b = arms[(i + 1) % arms.length]!;
+    inner.push(mouth(a, -a.c, 0), mouth(a, a.c, 0));
+    rim.push(mouth(a, -a.w, 0), mouth(a, a.w, 0));
+    const ha = a.w > a.c ? KERB : 0, hb = b.w > b.c ? KERB : 0;
+    const ci = corner(mouth(a, a.c, 0), mouth(b, -b.c, 0), a, b), co = corner(mouth(a, a.w, 0), mouth(b, -b.w, 0), a, b), n = ci.length - 1;
+    const lift = (p: V3, h: number): V3 => ({ ...p, y: p.y + h }), hk = (k: number) => ha + ((hb - ha) * k) / n;
+    for (let k = 0; k < n; k++) {
+      const p = ci[k]!, q = ci[k + 1]!, r = co[k]!, s = co[k + 1]!, h0 = hk(k), h1 = hk(k + 1);
+      if (h0 + h1 > 0) {
+        g.quad(p, q, lift(q, h1), lift(p, h0), C.kerb, K.concrete);
+        g.quad(lift(p, h0), lift(q, h1), lift(s, h1), lift(r, h0), C.paving, K.paving);
+      }
+      const dx = s.x - r.x, dz = s.z - r.z, l = Math.hypot(dx, dz) || 1, ox = -dz / l, oz = dx / l;
+      const away = (r.x + ox - node.x) ** 2 + (r.z + oz - node.z) ** 2 > (r.x - node.x) ** 2 + (r.z - node.z) ** 2 ? 1 : -1;
+      const e = up ? 0 : 1.6, drop = (v: V3): V3 => ({ x: v.x + ox * e * away, y: v.y - 1.5, z: v.z + oz * e * away });
+      g.quad(lift(r, h0), lift(s, h1), drop(s), drop(r), up ? C.concrete : C.verge, up ? K.concrete : K.grass);
+      if (up) {
+        g.quad(lift(r, h0), lift(s, h1), lift(s, 1.05), lift(r, 1.05), C.concrete, K.concrete);
+        g.quad(lift(s, h1), lift(r, h0), lift(r, 1.05), lift(s, 1.05), C.concrete, K.concrete);
+      }
+    }
+    for (const p of ci.slice(1, -1)) inner.push(p);
+    for (const p of co.slice(1, -1)) rim.push(p);
+  });
+  const fan = (pts: V3[], dy: number, col: number, kind: Kind, flip: boolean) => {
+    const c = g.v(node.x, node.y + dy, node.z, 0, flip ? -1 : 1, 0, col, kind), i0 = g.count;
+    for (const p of pts) g.v(p.x, p.y + dy, p.z, 0, flip ? -1 : 1, 0, col, kind);
+    for (let i = 0; i < pts.length; i++) { const a = i0 + i, b = i0 + ((i + 1) % pts.length); if (flip) g.tri(c, a, b); else g.tri(c, b, a); }
+  };
+  fan(inner, 0, arms.every((a) => a.arm.seg.type === 'lane') ? C.lane : C.asphalt, K.asphalt, false);
+  if (up) {
+    fan(rim, -1.5, C.pier, K.concrete, true);
+    const y = terrain.heightAt(node.x, node.z);
+    if (node.y - y > 4) g.cylinder(node.x, node.z, y - 4, node.y - 1.4, 1.7, 1.5, C.pier, K.concrete);
+  }
+  return out;
+}
+
+/** Rounded corner between two road edges. */
+function corner(p: V3, q: V3, a: ArmView, b: ArmView): V3[] {
+  // Edges run back towards the junction along each arm; round off where they meet.
+  const ax = -a.arm.dx, az = -a.arm.dz, bx = -b.arm.dx, bz = -b.arm.dz, den = ax * bz - az * bx;
+  let m: V3 = { x: (p.x + q.x) / 2, y: (p.y + q.y) / 2, z: (p.z + q.z) / 2 };
+  if (Math.abs(den) > 0.05) {
+    const t = ((q.x - p.x) * bz - (q.z - p.z) * bx) / den, u = ((q.x - p.x) * az - (q.z - p.z) * ax) / den, lim = Math.hypot(q.x - p.x, q.z - p.z) * 1.5;
+    if (t > 0 && u > 0 && t < lim && u < lim) m = { x: p.x + ax * t, y: m.y, z: p.z + az * t };
+  }
+  const n = 8;
+  return Array.from({ length: n + 1 }, (_, k) => {
+    const t = k / n, u = 1 - t, f = (s: number, v: number, w: number) => u * u * s + 2 * u * t * v + t * t * w;
+    return { x: f(p.x, m.x, q.x), y: f(p.y, m.y, q.y), z: f(p.z, m.z, q.z) };
+  });
+}
