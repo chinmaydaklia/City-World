@@ -19,7 +19,7 @@ svg { display: block; }
 .bar button[aria-pressed=true] { background: var(--accent); color: var(--on-accent); font-weight: 650; }
 .bar .gap { width: 1px; margin: 8px 4px; background: var(--line); }
 
-.panel { width: min(100%, 520px); background: var(--panel); border-radius: 16px; padding: 10px; box-shadow: 0 6px 22px rgba(4, 20, 24, .35); display: grid; gap: 10px; }
+.panel { width: min(100%, 520px); background: var(--panel); border-radius: 16px; padding: 9px; box-shadow: 0 6px 22px rgba(4, 20, 24, .35); display: grid; gap: 8px; }
 .panel[hidden], [hidden] { display: none !important; }
 .row { display: flex; align-items: center; gap: 8px; min-width: 0; }
 .types { display: flex; gap: 6px; overflow-x: auto; scrollbar-width: none; margin: 0 -10px; padding: 0 10px; pointer-events: auto; touch-action: pan-x; }
@@ -27,8 +27,8 @@ svg { display: block; }
 .types button { flex: 0 0 82px; height: 78px; border-radius: 12px; background: var(--raise); display: grid; justify-items: center; align-content: center; gap: 5px; font-size: 13px; border: 2px solid transparent; }
 .types button[aria-pressed=true] { border-color: var(--accent); }
 .types .cut { height: 34px; display: grid; place-items: center; }
-.seg { display: flex; background: rgba(0, 0, 0, .26); border-radius: 12px; padding: 3px; flex: 1; min-width: 0; }
-.seg button { flex: 1; min-height: 44px; border-radius: 10px; padding: 0 6px; color: var(--dim); white-space: nowrap; }
+.seg { display: flex; background: rgba(0, 0, 0, .26); border-radius: 12px; padding: 0; flex: 1; min-width: 0; }
+.seg button { flex: 1; min-height: 44px; font-size: 14px; border-radius: 10px; padding: 0 6px; color: var(--dim); white-space: nowrap; }
 .seg button[aria-pressed=true] { background: var(--raise); color: var(--text); box-shadow: 0 0 0 1.5px var(--accent) inset; }
 .chip { min-height: 44px; padding: 0 14px; border-radius: 12px; background: var(--raise); white-space: nowrap; }
 .chip[aria-pressed=true] { box-shadow: 0 0 0 1.5px var(--accent) inset; }
@@ -57,7 +57,7 @@ h2 { font-size: 17px; margin: 0; font-weight: 650; flex: 1; }
 .wheel { height: 150px; border-radius: 14px; background: var(--panel); position: relative; overflow: hidden; touch-action: none; cursor: ns-resize; }
 .wheel i { position: absolute; left: 0; right: 0; top: -20px; bottom: -20px; background: repeating-linear-gradient(0deg, transparent 0 9px, rgba(230, 245, 242, .4) 9px 10px); -webkit-mask: linear-gradient(90deg, transparent 0 30%, #000 30% 70%, transparent 70%); mask: linear-gradient(90deg, transparent 0 30%, #000 30% 70%, transparent 70%); }
 .wheel::after { content: ""; position: absolute; left: 8px; right: 8px; top: 50%; height: 3px; margin-top: -1.5px; border-radius: 2px; background: var(--accent); }
-.rail .val { min-height: 46px; border-radius: 12px; background: var(--panel); font-size: 15px; font-weight: 650; font-variant-numeric: tabular-nums; line-height: 1.1; }
+.rail .val { min-height: 46px; border-radius: 12px; background: var(--panel); font-size: 14px; font-weight: 650; font-variant-numeric: tabular-nums; line-height: 1.15; white-space: nowrap; letter-spacing: -.02em; }
 .rail .val small { display: block; font-weight: 500; font-size: 11.5px; color: var(--dim); }
 
 .knob { position: absolute; left: 0; top: 0; width: 34px; height: 34px; margin: -17px; border-radius: 50%; border: 3px solid #fff; background: rgba(15, 43, 49, .55); box-shadow: 0 1px 8px rgba(0, 0, 0, .45); display: grid; place-items: center; font-size: 11px; font-weight: 700; will-change: transform; }

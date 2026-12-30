@@ -115,8 +115,9 @@ export class View {
     this.roads.ghosts.visible = this.showTunnels;
     if (!draw) return;
     if (s.shadow) this.shadows();
-    this.renderer.render(this.scene, this.rig.cam);
+    // Resizing clears the canvas, so it has to happen before drawing.
     this.adapt(dt);
+    this.renderer.render(this.scene, this.rig.cam);
   }
   private adapt(dt: number): void {
     if (dt <= 0 || dt > 0.5) return;

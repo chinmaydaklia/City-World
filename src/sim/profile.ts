@@ -21,9 +21,12 @@ export function groundProfile(path: { x: number; z: number; s: number }[], t: Te
   for (let i = 0; i < n; i++) {
     const h = t.heightAt(path[i]!.x, path[i]!.z);
     wet[i] = h < 0.6;
-    y[i] = Math.max(h, 0.6) + 0.3;
+    y[i] = wet[i] ? WATER_CLEARANCE : h + 0.3;
   }
   const step = (i: number, j: number) => Math.abs(path[i]!.s - path[j]!.s) * grade;
+  // Approach water at bridge height, so that banks are not dug away.
+  for (let i = 1, w = -Infinity; i < n; i++) { w = wet[i] ? WATER_CLEARANCE : w - step(i, i - 1); y[i] = Math.max(y[i]!, w); }
+  for (let i = n - 2, w = -Infinity; i >= 0; i--) { w = wet[i] ? WATER_CLEARANCE : w - step(i, i + 1); y[i] = Math.max(y[i]!, w); }
   for (let i = 1; i < n; i++) y[i] = Math.min(y[i]!, y[i - 1]! + step(i, i - 1));
   for (let i = n - 2; i >= 0; i--) y[i] = Math.min(y[i]!, y[i + 1]! + step(i, i + 1));
   for (let i = 0; i < n; i++) if (wet[i]) y[i] = Math.max(y[i]!, WATER_CLEARANCE);
@@ -91,8 +94,11 @@ export function withRamps(pins: Pin[], grade: number): Pin[] {
 export type Structure = 'open' | 'bridge' | 'tunnel';
 export interface Interval { kind: Structure; s0: number; s1: number }
 
-/** Works out where a road is on the land, on a bridge or in a tunnel. */
-export function structureOf(path: Path, t: Terrain, forced: readonly { s: number; r: number }[] = []): Interval[] {
+/**
+ * Works out where a road is on the land, on a bridge or in a tunnel. It must bridge around the `forced` places,
+ * and stay in tunnel at the `keep` distances, where another road runs above.
+ */
+export function structureOf(path: Path, t: Terrain, forced: readonly { s: number; r: number }[] = [], keep: readonly number[] = []): Interval[] {
   const kinds = path.pts.map((p): Structure => {
     const h = t.heightAt(p.x, p.z);
     if (h < 0.6 && p.y > 1) return 'bridge';
@@ -110,20 +116,28 @@ export function structureOf(path: Path, t: Terrain, forced: readonly { s: number
       runs.push({ kind: kinds[i]!, s0, s1: p.s });
     }
   });
+  // A short, shallow tunnel is better as an open cutting.
+  for (const r of runs) {
+    if (r.kind !== 'tunnel' || r.s1 - r.s0 > 45 || r.s0 <= 0 || r.s1 >= path.length || keep.some((s) => s >= r.s0 && s <= r.s1)) continue;
+    if (path.pts.every((p) => p.s < r.s0 || p.s > r.s1 || t.heightAt(p.x, p.z) - p.y < 11)) r.kind = 'open';
+  }
+  runs = merge(runs);
   // Drop slivers: a few metres of open road between two bridges is still bridge.
   for (;;) {
     let k = -1;
     runs.forEach((r, i) => { if (r.s1 - r.s0 < 14 && i > 0 && i < runs.length - 1 && (k < 0 || r.s1 - r.s0 < runs[k]!.s1 - runs[k]!.s0)) k = i; });
     if (k < 0) break;
     runs[k]!.kind = runs[k - 1]!.kind;
-    runs = runs.reduce<Interval[]>((o, r) => {
-      const l = o[o.length - 1];
-      if (l && l.kind === r.kind) l.s1 = r.s1; else o.push({ ...r });
-      return o;
-    }, []);
+    runs = merge(runs);
   }
   return runs;
 }
+
+const merge = (runs: Interval[]): Interval[] => runs.reduce<Interval[]>((o, r) => {
+  const l = o[o.length - 1];
+  if (l && l.kind === r.kind) l.s1 = r.s1; else o.push({ ...r });
+  return o;
+}, []);
 
 const cache = new WeakMap<Segment, { key: string; v: Interval[] }>();
 const netCache = new WeakMap<Network, Map<number, Interval[]>>();
@@ -133,15 +147,16 @@ export function structures(net: Network, t: Terrain): ReadonlyMap<number, Interv
   const done = netCache.get(net);
   if (done) return done;
   const list = [...net.segs.values()];
-  const forced = new Map<number, { s: number; r: number }[]>();
+  const forced = new Map<number, { s: number; r: number }[]>(), keeps = new Map<number, number[]>();
   for (let i = 0; i < list.length; i++) {
     for (let j = i + 1; j < list.length; j++) {
       const A = pathOf(list[i]!), B = pathOf(list[j]!);
       for (const h of segCrossings(list[i]!, list[j]!)) {
         const ya = pathAt(A, h.sA).y, yb = pathAt(B, h.sB).y;
         if (Math.abs(ya - yb) < 3) continue;
-        const [up, s, low] = ya > yb ? [list[i]!, h.sA, { x: h.x, z: h.z, y: yb }] : [list[j]!, h.sB, { x: h.x, z: h.z, y: ya }];
-        if (t.heightAt(low.x, low.z) - low.y > TUNNEL_AT) continue;
+        const [up, s, low, sl] = ya > yb ? [list[i]!, h.sA, list[j]!, h.sB] : [list[j]!, h.sB, list[i]!, h.sA];
+        const q = pathAt(pathOf(low), sl);
+        if (t.heightAt(q.x, q.z) - q.y > TUNNEL_AT) { keeps.set(low.id, [...(keeps.get(low.id) ?? []), sl]); continue; }
         const r = 14 / Math.max(0.35, Math.sin((h.angle * Math.PI) / 180));
         const l = forced.get(up.id) ?? [];
         l.push({ s, r: clamp(r, 14, 40) });
@@ -151,9 +166,9 @@ export function structures(net: Network, t: Terrain): ReadonlyMap<number, Interv
   }
   const out = new Map<number, Interval[]>();
   for (const seg of list) {
-    const f = forced.get(seg.id) ?? [], key = f.map((x) => `${x.s.toFixed(1)}:${x.r.toFixed(1)}`).join();
+    const f = forced.get(seg.id) ?? [], k = keeps.get(seg.id) ?? [], key = `${f.map((x) => `${x.s.toFixed(1)}:${x.r.toFixed(1)}`).join()}|${k.map((x) => x.toFixed(1)).join()}`;
     let c = cache.get(seg);
-    if (!c || c.key !== key) cache.set(seg, (c = { key, v: structureOf(pathOf(seg), t, f) }));
+    if (!c || c.key !== key) cache.set(seg, (c = { key, v: structureOf(pathOf(seg), t, f, k) }));
     out.set(seg.id, c.v);
   }
   netCache.set(net, out);

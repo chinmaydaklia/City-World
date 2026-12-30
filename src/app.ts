@@ -110,13 +110,13 @@ export class App {
         else if (this.held) d.drag(this.held, p.x, p.y, reach(p));
         this.lens = p.touch ? p : null;
       },
-      up: () => { this.held = null; this.lens = null; d.release(); },
+      up: () => { this.held = null; this.lens = null; d.release(); this.reveal(); },
       abort: () => { const fresh = this.held === 'new'; this.held = null; this.lens = null; if (fresh) d.cancel(); else d.release(); },
       tap: (p) => {
         const h = this.held;
         this.held = null;
         if (this.mode === 'road') {
-          if (h === 'new') { if (d.active) { d.extend(p.x, p.y, reach(p)); d.release(); } else d.begin(p.x, p.y, reach(p)); } else if (h) { d.sel = h; this.ui.refresh(); }
+          if (h === 'new') { if (d.active) { d.extend(p.x, p.y, reach(p)); d.release(); this.reveal(); } else d.begin(p.x, p.y, reach(p)); } else if (h) { d.sel = h; this.ui.refresh(); }
           return;
         }
         const hit = d.pick(p.x, p.y, p.touch ? 18 : 8);
@@ -127,6 +127,19 @@ export class App {
       hover: (p) => { canvas.style.cursor = this.mode === 'road' ? (d.hasRoad ? (grab(p) ? 'grab' : 'default') : 'crosshair') : 'default'; },
       tiltWithTwo: () => this.mode === 'look',
     });
+  }
+  /** Moves the map so that every handle can be seen and touched above the panel. */
+  private reveal(): void {
+    const d = this.draw, rig = this.view.rig;
+    if (!d.hasRoad) return;
+    const q = (['a', 'm', 'b'] as const).map((id) => rig.project(d.handle(id)!));
+    const x0 = 34, x1 = innerWidth - 84, y0 = 72, y1 = this.ui.clearHeight - 34;
+    const ax = Math.min(...q.map((p) => p.x)), bx = Math.max(...q.map((p) => p.x)), ay = Math.min(...q.map((p) => p.y)), by = Math.max(...q.map((p) => p.y));
+    if (ax >= x0 - 10 && bx <= x1 + 6 && ay >= y0 - 20 && by <= y1) return;
+    const k = Math.max(1, (bx - ax) / (x1 - x0), (by - ay) / Math.max(80, y1 - y0)) * (bx - ax > x1 - x0 || by - ay > y1 - y0 ? 1.12 : 1);
+    const cx = (ax + bx) / 2, cy = (ay + by) / 2;
+    rig.pan(Math.min(Math.max(0, x0 - ax), 1e4) || (k > 1 ? (x0 + x1) / 2 - cx : Math.min(0, x1 - bx)), k > 1 ? (y0 + y1) / 2 - cy : ay < y0 ? y0 - ay : Math.min(0, y1 - by));
+    if (k > 1) rig.goal.dist *= k;
   }
   private key(e: KeyboardEvent): void {
     if (e.target instanceof HTMLInputElement || document.querySelector('dialog[open]')) return;

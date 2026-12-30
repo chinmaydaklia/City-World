@@ -17,11 +17,11 @@
 5. Demolishing one arm of a junction leaves no orphan nodes and undo restores all.
 
 ## Tasks (tests first for 1 to 3 and 6)
-- [ ] 1. `sim/curve.ts`: cubic evaluation, arc-length table, split, nearest point, radius, freehand fit.
-- [ ] 2. `sim/terrain.ts`, `sim/profile.ts`: seeded land; height profile through pins; bridge/tunnel intervals.
-- [ ] 3. `sim/network.ts`, `sim/plan.ts`, `sim/space.ts`, `sim/history.ts`: network, `planRoute`, `commit`, `demolish`, 3D reservation, undo.
-- [ ] 4. `render/`: land with level of detail, water, sky, camera, roads, junctions, bridges, tunnels, scenery.
-- [ ] 5. `tools/`, `ui/`: drawing, snapping, magnifier, height slider, select, demolish, menus.
-- [ ] 6. `save/`: IndexedDB autosave, export, import, migrations.
-- [ ] 7. Visual polish from screenshots; adaptive resolution.
-- [ ] 8. Playwright phone-sized test of the three "done when" checks; web build, offline worker, single file.
+- [x] 1. `sim/curve.ts`: cubic evaluation, arc-length table, split, nearest point, radius, freehand fit.
+- [x] 2. `sim/terrain.ts`, `sim/profile.ts`: seeded land; height profile through pins; bridge/tunnel intervals.
+- [x] 3. `sim/network.ts`, `sim/plan.ts`, `sim/space.ts`, `sim/history.ts`: network, `planRoute`, `commit`, `demolish`, 3D reservation, undo.
+- [x] 4. `render/`: land with level of detail, water, sky, camera, roads, junctions, bridges, tunnels, scenery.
+- [x] 5. `tools/`, `ui/`: drawing, snapping, magnifier, height slider, select, demolish, menus.
+- [x] 6. `save/`: IndexedDB autosave, export, import, migrations.
+- [x] 7. Visual polish from screenshots; adaptive resolution.
+- [x] 8. Playwright phone-sized test of the three "done when" checks; web build, offline worker, single file.

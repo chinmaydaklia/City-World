@@ -157,17 +157,18 @@ export function planRoute(net: Network, terrain: Terrain, draft: Draft): Plan {
   }
   let yAt = surface(inner);
   const fix: Pin[] = [];
-  for (const x of xs) {
-    const y = yAt(x.s);
-    if (draft.cross === 'join') {
-      if (Math.abs(y - x.y) <= 2.5) fix.push({ s: x.s, y: x.y });
-      continue;
+  if (draft.cross === 'join') {
+    for (const x of xs) if (Math.abs(yAt(x.s) - x.y) <= 2.5) fix.push({ s: x.s, y: x.y });
+  } else {
+    const sign = draft.cross === 'over' ? 1 : -1;
+    if (xs.some((x) => (yAt(x.s) - x.y) * sign < CLEARANCE)) {
+      // Every crossing gets its own pin, so clearing one can never spoil another. Close ones share a level.
+      const want = xs.map((x) => Math.max((x.y + LIFT * sign) * sign, yAt(x.s) * sign));
+      xs.forEach((x, i) => {
+        if (fix.length && x.s - fix[fix.length - 1]!.s < 0.5) return;
+        fix.push({ s: x.s, y: sign * Math.max(...want.filter((_, k) => Math.abs(xs[k]!.s - x.s) < 30 || k === i)) });
+      });
     }
-    const up = draft.cross === 'over';
-    if (up ? y - x.y >= CLEARANCE : x.y - y >= CLEARANCE) continue;
-    const want = x.y + (up ? LIFT : -LIFT), prev = fix[fix.length - 1];
-    if (prev && x.s - prev.s < 30) prev.y = up ? Math.max(prev.y, want) : Math.min(prev.y, want);
-    else fix.push({ s: x.s, y: want });
   }
   if (fix.length) {
     inner = inner.filter((m) => fix.every((f) => Math.abs(f.s - m.s) > 40));
@@ -285,7 +286,7 @@ export function planRoute(net: Network, terrain: Terrain, draft: Draft): Plan {
   }
 
   const forced = xs.filter((x) => x.action === 'over').map((x) => ({ s: x.s, r: 20 }));
-  const structure = structureOf(path, terrain, forced);
+  const structure = structureOf(path, terrain, forced, xs.filter((x) => x.action === 'under').map((x) => x.s));
   const cost = structure.reduce((c, i) => c + (i.s1 - i.s0) * type.cost * COST_FACTOR[i.kind], 0);
   return {
     ok: !issues.some((i) => i.level === 'block'), draft, issues, path, length: s1 - s0, cost, minRadius: rad, maxSlope: steep,

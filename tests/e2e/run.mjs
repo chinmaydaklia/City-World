@@ -22,6 +22,7 @@ const browser = await chromium.launch();
 const ctx = await browser.newContext({ viewport: { width: 412, height: 860 }, hasTouch: true, isMobile: true, deviceScaleFactor: shots ? 2 : 1 });
 await ctx.addInitScript(() => { try { localStorage.setItem('quality', 'low'); } catch { /* none */ } });
 const page = await ctx.newPage(), errors = [];
+page.setDefaultTimeout(6000);
 page.on('pageerror', (e) => errors.push(e.message));
 page.on('console', (m) => { if (m.type() === 'error') errors.push(m.text()); });
 const cdp = await ctx.newCDPSession(page);
@@ -132,6 +133,50 @@ try {
     await page.locator('.kill').tap();
     assert.notEqual(await net(), saved);
     await tap('Undo');
+    assert.equal(await net(), saved);
+  });
+  await step('freehand stroke', async () => {
+    await look(view);
+    await tap('Roads'); await tap('Freehand');
+    const pts = await Promise.all([g(-100, -110), g(-70, -60), g(-95, -20), g(-70, 40), g(-110, 110)].map(at));
+    await touch('touchStart', [pts[0]]);
+    for (const [i, p] of pts.slice(1).entries()) for (let k = 1; k <= 4; k++) await touch('touchMove', [{ x: pts[i].x + ((p.x - pts[i].x) * k) / 4, y: pts[i].y + ((p.y - pts[i].y) * k) / 4 }]);
+    await touch('touchEnd', []);
+    await settled();
+    assert.ok(await ev(() => app.draw.plan && app.draw.plan.draft.curves.length >= 1 && app.draw.plan.length > 150));
+    await tap('Cancel'); await tap('Line and curve');
+  });
+  await step('reshape a built road in one undo step', async () => {
+    await ev(() => { app.select([[...app.game.net.segs.values()].at(-1)]); app.reshape(app.selected[0]); });
+    await tap('One curve');
+    const m = await ev(() => app.view.rig.project(app.draw.handle('m')));
+    await drag(m, { x: m.x - 20, y: m.y + 14 });
+    await settled();
+    assert.deepEqual(await ev(() => app.draw.plan.issues.filter((i) => i.level === 'block').map((i) => i.text)), []);
+    await page.getByRole('button', { name: 'Rebuild road' }).tap();
+    assert.equal(await ev(() => app.game.net.segs.size), before + 2);
+    assert.notEqual(await net(), saved);
+    await tap('Undo');
+    assert.equal(await net(), saved);
+  });
+  await step('export, new city, refuse a damaged file, import', async () => {
+    const [d] = await Promise.all([page.waitForEvent('download'), ev(() => app.exportFile())]);
+    const text = await readFile(await d.path(), 'utf8');
+    await ev(() => app.newCity());
+    const other = await net();
+    assert.notEqual(other, saved);
+    await ev((t) => app.importFile(new File([t.slice(0, 500)], 'x.json')), text);
+    assert.equal(await net(), other);
+    await ev((t) => app.importFile(new File([t], 'x.json')), text);
+    assert.equal(await net(), saved);
+  });
+  if (server) await step('starts without a connection', async () => {
+    await page.evaluate(() => navigator.serviceWorker.ready.then(() => new Promise((r) => { if (navigator.serviceWorker.controller) r(); else navigator.serviceWorker.addEventListener('controllerchange', r); })));
+    await page.waitForTimeout(700);
+    await ctx.setOffline(true);
+    server.closeAllConnections(); server.close();
+    await page.reload();
+    await ready();
     assert.equal(await net(), saved);
   });
   assert.deepEqual(errors, []);

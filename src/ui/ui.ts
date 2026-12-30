@@ -201,7 +201,7 @@ export class UI {
     const name = d.sel === 'm' ? 'Middle' : d.sel === 'a' ? 'Start' : 'End', cur = d.height();
     rows.push(h('div', { class: 'row' }, h('span', { class: 'label' }, name), h('div', { class: 'seg', role: 'group', 'aria-label': `${name} height` },
       ...([['Deep', -25], ['Tunnel', -10], ['Ground', 0], ['Flyover', 8], ['High', 16]] as const).map(([l, v]) => h('button', { 'aria-pressed': d.sel === 'm' && d.midAuto ? false : Math.abs(cur - v) < 0.05, 'aria-label': `${l}, ${v} metres`, click: () => d.setHeight(v) }, l)))));
-    if (p.structure.some((i) => i.kind === 'bridge')) rows.push(this.choices<BridgeStyle>('Bridge', [['auto', 'Auto'], ['beam', 'Beam'], ['arch', 'Arch'], ['cable', 'Cable']], d.bridge, (b) => d.setBridge(b)));
+    if (innerWidth > 700 && p.structure.some((i) => i.kind === 'bridge')) rows.push(this.choices<BridgeStyle>('Bridge', [['auto', 'Auto'], ['beam', 'Beam'], ['arch', 'Arch'], ['cable', 'Cable']], d.bridge, (b) => d.setBridge(b)));
     rows.push(h('div', { class: 'row' }, h('button', { class: 'no', click: () => d.cancel() }, 'Cancel'),
       d.canBend ? (d.isBent ? h('button', { class: 'no', click: () => d.straighten() }, 'Straighten') : null) : h('button', { class: 'no', click: () => d.simplify() }, 'One curve'),
       h('button', { class: 'go', disabled: !p.ok, click: () => a.build() }, d.replacing ? 'Rebuild road' : `Build ${t.name.toLowerCase()}`)));
@@ -217,6 +217,9 @@ export class UI {
     } else rows.push(h('div', { class: 'note' }, `Refund ${money(cost * 0.75)}`), h('div', { class: 'row' }, h('button', { class: 'no', click: () => a.select([]) }, 'Cancel'), h('button', { class: 'kill', click: () => a.demolishSelected() }, 'Demolish')));
     return rows;
   }
+
+  /** Height in pixels of the map that is not covered by the bottom panel. */
+  get clearHeight(): number { return innerWidth > innerHeight && innerHeight < 520 ? innerHeight : this.panel.getBoundingClientRect().top; }
 
   /** Runs every frame: things pinned to places on the map. */
   track(): void {

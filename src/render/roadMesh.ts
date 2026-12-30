@@ -7,7 +7,7 @@ import { Geo, K, type Kind, type V3 } from './geo';
 
 const C = {
   asphalt: 0x6b6c6d, highway: 0x767777, lane: 0x7a746a, paving: 0x9a948a, kerb: 0xb4b0a6, verge: 0x5f5a3d, concrete: 0xb0aca2, pier: 0xa39f95,
-  white: 0xf1efe6, yellow: 0xe3b341, grass: 0x4a5f2a, rail: 0xa9adb0, arch: 0x8f3f35, pylon: 0xd2cdc1, cable: 0xdedcd4, dark: 0x17181a, post: 0x4a4f54,
+  white: 0xf1efe6, yellow: 0xe3b341, grass: 0x66713f, rail: 0xa9adb0, arch: 0x8f3f35, pylon: 0xd2cdc1, cable: 0xdedcd4, dark: 0x17181a, post: 0x4a4f54,
 };
 export const PARAPET = 0.25;
 const KERB = 0.16;
@@ -247,14 +247,14 @@ function cable(g: Geo, path: Path, i: Interval, s0: number, s1: number, w: numbe
   }
 }
 
-const HOOD = 30, HEAD = 6.4;
+const HOOD = 24, HEAD = 6.4;
 function tunnel(out: Part, path: Path, s0: number, s1: number, i: Interval, t: RoadType, L: number): void {
   const w = halfWidth(t.id), e = w + 1.1, len = s1 - s0;
   sweep(out.ghost, slices(path, s0, s1), [[-w, 0, w, 0, 0x7fd0e8, K.paint], [-w, 0, -w, 5, 0x3f8fb0, K.paint], [w, 5, w, 0, 0x3f8fb0, K.paint]]);
   for (const end of [0, 1]) {
     // Only where the tunnel meets open road, not where it carries on into the next piece.
     if (end ? i.s1 >= L - 0.01 : i.s0 <= 0.01) continue;
-    const g = out.solid, deep = Math.min(PORTAL_DEPTH, len * 0.45), hood = Math.min(HOOD, len * 0.48);
+    const g = out.solid, deep = Math.min(PORTAL_DEPTH, len * 0.45), hood = Math.min(HOOD, len / 2);
     const face = end ? s1 : s0, a = end ? s1 - deep : s0, b = end ? s1 : s0 + deep;
     const sl = Array.from({ length: 7 }, (_, k) => pathAt(path, a + ((b - a) * k) / 6));
     const fade = (k: number) => { const f = end ? k / 6 : 1 - k / 6; return 0.05 + 0.75 * f * f; };
@@ -329,8 +329,8 @@ export function junctionPart(j: Junction, kindOf: (a: ArmView) => string, terrai
       const P = (r: number, k: number, h: number): V3 => { const an = base + (Math.PI * k) / n; return { x: node.x + Math.cos(an) * r, y: node.y + h, z: node.z + Math.sin(an) * r }; };
       const k0 = foot ? KERB : 0;
       for (let k = 0; k < n; k++) {
-        const o = { x: node.x, y: node.y, z: node.z };
-        g.quad(o, P(a.c, k + 1, 0), P(a.c, k, 0), o, C.asphalt, K.asphalt);
+        const o = { x: node.x, y: node.y, z: node.z }, p = P(a.c, k, 0), q = P(a.c, k + 1, 0), col = a.arm.seg.type === 'lane' ? C.lane : C.asphalt;
+        g.tri(g.v(o.x, o.y, o.z, 0, 1, 0, col, K.asphalt), g.v(q.x, q.y, q.z, 0, 1, 0, col, K.asphalt), g.v(p.x, p.y, p.z, 0, 1, 0, col, K.asphalt));
         if (foot) { g.quad(P(a.c, k, 0), P(a.c, k + 1, 0), P(a.c, k + 1, KERB), P(a.c, k, KERB), C.kerb, K.concrete); g.quad(P(a.c, k, KERB), P(a.c, k + 1, KERB), P(a.w, k + 1, KERB), P(a.w, k, KERB), C.paving, K.paving); }
         const br = kindOf(a) === 'bridge';
         g.quad(P(a.w, k, k0), P(a.w, k + 1, k0), P(a.w + (br ? 0 : 1.6), k + 1, -1.5), P(a.w + (br ? 0 : 1.6), k, -1.5), br ? C.concrete : C.verge, br ? K.concrete : K.grass);

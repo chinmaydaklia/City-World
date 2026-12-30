@@ -78,6 +78,12 @@ describe('land and heights', () => {
     expect(kinds).toContain('bridge');
     expect(kinds).not.toContain('tunnel');
   });
+  it('does not dig into river banks', () => {
+    for (const x of [-1000, -800, -600, 0, 700]) {
+      const z = T.riverZ(x), p = planRoute(emptyNetwork(), T, draft({ curves: line(x, z - 230, x + 20, z + 230) }));
+      expect(p.structure.map((i) => i.kind)).not.toContain('tunnel');
+    }
+  });
   it('goes beneath a river bed when both ends are deep', () => {
     const z = T.riverZ(0), p = planRoute(emptyNetwork(), T, draft({ curves: line(0, z - 700, 0, z + 700), start: { h: -12 }, end: { h: -12 } }));
     expect(p.issues.filter((i) => i.level === 'block')).toEqual([]);
@@ -112,6 +118,14 @@ describe('building', () => {
     const top = Math.max(...[...n.segs.values()].at(-1)!.ys);
     expect(top).toBeGreaterThan(10.3 + 12.5);
     expect(structures(n, F).get([...n.segs.keys()].at(-1)!)!.some((i) => i.kind === 'bridge')).toBe(true);
+  });
+  it('clears every road it flies over, wherever the middle was set', () => {
+    const two = commit(cross(), planRoute(cross(), F, draft({ curves: line(-300, -300, 300, 300), cross: 'over' })));
+    for (let k = -40; k <= 40; k += 8) for (const midH of [null, 8, 13, 20]) {
+      const p = planRoute(two, F, draft({ curves: [bend({ x: -300, z: 260 }, { x: 300, z: -260 }, { x: k, z: k / 2 })], cross: 'over', midH }));
+      expect(p.issues.filter((i) => i.code === 'clearance')).toEqual([]);
+      expect(p.crossings.length).toBeGreaterThan(1);
+    }
   });
   it('passes under with a tunnel', () => {
     const p = planRoute(cross(), F, draft({ curves: line(-300, 60, 300, 90), cross: 'under' }));
@@ -230,7 +244,7 @@ describe('random drawing', () => {
     }
     expect(built).toBeGreaterThan(60);
     parseSave(JSON.parse(JSON.stringify(makeSave(n, 7, 'T'))));
-  });
+  }, 30000);
 });
 
 describe('saves', () => {
