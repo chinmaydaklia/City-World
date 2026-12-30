@@ -15,16 +15,16 @@ const F = new Flat(1);
 const line = (x0: number, z0: number, x1: number, z1: number) => [straight({ x: x0, z: z0 }, { x: x1, z: z1 })];
 const draft = (d: Partial<Draft> & Pick<Draft, 'curves'>): Draft => ({ type: 'street', bridge: 'auto', start: { h: 0 }, end: { h: 0 }, midH: null, cross: 'join', ...d });
 const codes = (net: Network, d: Draft, t: Terrain = F) => planRoute(net, t, d).issues.map((i) => i.code);
+/** Plain checks rather than expect(), which is slow when called many thousands of times. */
 function sound(net: Network) {
+  const must = (ok: boolean, what: string) => { if (!ok) throw new Error(what); };
   for (const s of net.segs.values()) {
     const a = net.nodes.get(s.a)!, b = net.nodes.get(s.b)!;
-    expect(dist(s.c[0], a)).toBeLessThan(1e-6);
-    expect(dist(s.c[3], b)).toBeLessThan(1e-6);
-    expect(s.ys[0]).toBeCloseTo(a.y, 6);
-    expect(s.ys[s.ys.length - 1]).toBeCloseTo(b.y, 6);
-    expect(pathOf(s).length).toBeGreaterThan(5);
+    must(dist(s.c[0], a) < 1e-6 && dist(s.c[3], b) < 1e-6, `segment ${s.id} is not attached`);
+    must(Math.abs(s.ys[0]! - a.y) < 1e-6 && Math.abs(s.ys[s.ys.length - 1]! - b.y) < 1e-6, `segment ${s.id} has a height step`);
+    must(pathOf(s).length > 5, `segment ${s.id} is a sliver`);
   }
-  for (const n of net.nodes.keys()) expect(armsOf(net, n).length).toBeGreaterThan(0);
+  for (const n of net.nodes.keys()) must(armsOf(net, n).length > 0, `node ${n} is an orphan`);
 }
 
 describe('curves', () => {
@@ -225,7 +225,7 @@ describe('random drawing', () => {
       built++;
       if (r() < 0.15) n = demolish(n, [[...n.segs.keys()][Math.floor(r() * n.segs.size)]!]);
       sound(n);
-      for (const id of n.nodes.keys()) expect(armsOf(n, id).length).toBeLessThanOrEqual(6);
+      if ([...n.nodes.keys()].some((id) => armsOf(n, id).length > 6)) throw new Error('too many arms');
       structures(n, T);
     }
     expect(built).toBeGreaterThan(60);
