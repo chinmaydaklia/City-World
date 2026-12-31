@@ -5,6 +5,7 @@ import { bend, dist, fitFreehand, straight, tangentArc, type Cubic, type P2 } fr
 import { armsOf, nearestOnPath, pathAt, pathOf, type Segment } from '../sim/network';
 import { chainAt, type CrossMode, type Draft, type EndSnap, type Plan } from '../sim/plan';
 import { groundLevel } from '../sim/profile';
+import { inside, ROAD_EDGE } from '../sim/terrain';
 import { halfWidth, type BridgeStyle, type RoadTypeId } from '../sim/roadTypes';
 
 export type HandleId = 'a' | 'm' | 'b';
@@ -12,6 +13,9 @@ export type Shape = 'line' | 'free';
 interface End { p: P2; snap?: EndSnap; h: number }
 interface State { a: End; b: End | null; mid: P2 | null; midH: number | null; free: Cubic[] | null; cross: CrossMode; bridge: BridgeStyle; replace?: number }
 export interface Guide { from: V3; to: V3 }
+
+/** A curve lies within its four points, so holding those inside the city holds the whole road inside. */
+const keep = (c: Cubic): Cubic => [inside(c[0]), inside(c[1]), inside(c[2]), inside(c[3])];
 
 /** The road being drawn: where its handles are, what they snap to, and the plan that results. */
 export class DrawTool {
@@ -23,6 +27,8 @@ export class DrawTool {
   guide: Guide | null = null;
   /** Point currently snapped to, for the ring marker. */
   ring: V3 | null = null;
+  /** True while the finger is beyond the city edge and the road is being held at it. */
+  edge = false;
   private st: State | null = null;
   private stroke: P2[] = [];
 
@@ -97,13 +103,16 @@ export class DrawTool {
     if (h) { const y = this.st?.b && this.plan ? this.handle(this.sel)?.y : undefined; if (y !== undefined) g = this.rig.plane(sx, sy, y); }
     g ??= this.rig.ground(sx, sy);
     if (!g) return null;
-    let p: P2 = { x: g.x, z: g.z };
+    let p: P2 = inside({ x: g.x, z: g.z });
+    this.edge = p.x !== g.x || p.z !== g.z;
     if (other && this.snapping) {
       const L = dist(p, other.p);
       let best = 0.0045, dir: P2 | null = null;
       for (const d of this.directions(other)) { const c = 1 - ((p.x - other.p.x) * d.x + (p.z - other.p.z) * d.z) / (L || 1); if (c < best) { best = c; dir = d; } }
       if (dir && L > 15) {
-        p = { x: other.p.x + dir.x * L, z: other.p.z + dir.z * L };
+        // Stop at the city edge without leaving the line being followed.
+        const room = (o: number, v: number) => (Math.abs(v) < 1e-9 ? Infinity : (Math.sign(v) * ROAD_EDGE - o) / v), l = Math.max(0, Math.min(L, room(other.p.x, dir.x), room(other.p.z, dir.z)));
+        p = { x: other.p.x + dir.x * l, z: other.p.z + dir.z * l };
         const t = this.game.terrain, y = (q: P2) => Math.max(0, t.heightAt(q.x, q.z)) + 1;
         this.guide = { from: { ...other.p, y: y(other.p) }, to: { x: p.x + dir.x * 60, y: y(p), z: p.z + dir.z * 60 } };
       }
@@ -158,7 +167,7 @@ export class DrawTool {
     }
     this.update();
   }
-  release(): void { this.guide = this.ring = null; this.changed(); }
+  release(): void { this.edge = false; this.guide = this.ring = null; this.changed(); }
 
   /** Opens a built road for reshaping. */
   reshape(seg: Segment): void {
@@ -176,8 +185,8 @@ export class DrawTool {
 
   private curves(): Cubic[] {
     const s = this.st!, a = s.a.p, b = s.b!.p;
-    if (s.free) return s.free;
-    if (s.mid) return [bend(a, b, s.mid)];
+    if (s.free) return s.free.map(keep);
+    if (s.mid) return [keep(bend(a, b, s.mid))];
     const net = this.game.without(s.replace);
     const out = (e: End): P2 | null => {
       if (e.snap?.kind !== 'node') return null;
@@ -187,9 +196,9 @@ export class DrawTool {
     // Carry on smoothly from the end of an existing road.
     const da = this.snapping ? out(s.a) : null, db = this.snapping ? out(s.b!) : null;
     const f = da && tangentArc(a, da, b);
-    if (f) return [f];
+    if (f) return [keep(f)];
     const r = db && tangentArc(b, db, a);
-    if (r) return [[r[3], r[2], r[1], r[0]]];
+    if (r) return [keep([r[3], r[2], r[1], r[0]])];
     return [straight(a, b)];
   }
   update(): void {
@@ -256,5 +265,5 @@ export class DrawTool {
     this.game.build(plan, rep);
     return true;
   }
-  cancel(): void { this.st = null; this.plan = null; this.guide = this.ring = null; this.stroke = []; this.changed(); }
+  cancel(): void { this.st = null; this.edge = false; this.plan = null; this.guide = this.ring = null; this.stroke = []; this.changed(); }
 }

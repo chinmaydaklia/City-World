@@ -2,7 +2,7 @@ import * as THREE from 'three';
 import { halfWidth } from '../sim/roadTypes';
 import type { Plan } from '../sim/plan';
 import { pathOf, type PathPoint, type Segment } from '../sim/network';
-import type { Terrain } from '../sim/terrain';
+import { CITY_HALF, type Terrain } from '../sim/terrain';
 
 const OK = new THREE.Color(0x2fc4b2), WARN = new THREE.Color(0xf2a93b), BAD = new THREE.Color(0xef4b3f), PICK = new THREE.Color(0x2fc4b2), KILL = new THREE.Color(0xef4b3f);
 
@@ -12,7 +12,20 @@ export class Preview {
   private readonly ribbon = this.mesh(0.62);
   private readonly drops: THREE.LineSegments;
   private readonly pick = this.mesh(0.45);
+  /** Glowing line round the city, shown while drawing. */
+  readonly border: THREE.Mesh;
   constructor(private readonly terrain: Terrain) {
+    const pos: number[] = [], col: number[] = [], idx: number[] = [], n = 100, E = CITY_HALF;
+    for (let k = 0; k <= n * 4; k++) {
+      const side = Math.floor(k / n) % 4, t = ((k % n) / n) * 2 - 1, [x, z] = ([[t * E, -E], [E, t * E], [-t * E, E], [-E, -t * E]] as const)[side]!, y = Math.max(0, terrain.heightAt(x, z)), b = pos.length / 3;
+      pos.push(x, y - 12, z, x, y + 10, z, x, y + 70, z); col.push(0.25, 0.95, 0.85, 0.85, 0.25, 0.95, 0.85, 0.6, 0.25, 0.95, 0.85, 0);
+      if (k) idx.push(b - 3, b, b + 1, b - 3, b + 1, b - 2, b - 2, b + 1, b + 2, b - 2, b + 2, b - 1);
+    }
+    const g = new THREE.BufferGeometry();
+    g.setAttribute('position', new THREE.Float32BufferAttribute(pos, 3)); g.setAttribute('color', new THREE.Float32BufferAttribute(col, 4)); g.setIndex(idx);
+    this.border = new THREE.Mesh(g, new THREE.MeshBasicMaterial({ vertexColors: true, transparent: true, depthWrite: false, side: THREE.DoubleSide, fog: false, toneMapped: false }));
+    this.border.visible = false; this.border.renderOrder = 7;
+    this.group.add(this.border);
     this.drops = new THREE.LineSegments(new THREE.BufferGeometry(), new THREE.LineBasicMaterial({ color: 0xffffff, transparent: true, opacity: 0.65, depthTest: false, fog: false }));
     this.drops.frustumCulled = false; this.drops.renderOrder = 8;
     this.group.add(this.drops, this.ribbon, this.pick);

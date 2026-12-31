@@ -2,6 +2,9 @@ import { clamp, lerp, smoothstep } from './curve';
 
 /** Half the width of the buildable city square. */
 export const CITY_HALF = 3000;
+/** Roads may be drawn up to here, so that their full width stays inside the city. */
+export const ROAD_EDGE = CITY_HALF - 20;
+export const inside = <T extends { x: number; z: number }>(p: T): T => ({ ...p, x: clamp(p.x, -ROAD_EDGE, ROAD_EDGE), z: clamp(p.z, -ROAD_EDGE, ROAD_EDGE) });
 export const WATER_Y = 0;
 
 function hash(ix: number, iz: number, seed: number): number {

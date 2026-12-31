@@ -10,9 +10,9 @@ import { Trees } from './trees';
 
 export type Quality = 'low' | 'medium' | 'high';
 const SET: Record<Quality, { ratio: number; shadow: number; detail: number; trees: number; near: number; fine: number }> = {
-  low: { ratio: 1, shadow: 0, detail: 1.3, trees: 500, near: 160, fine: 380 },
-  medium: { ratio: 1.5, shadow: 1536, detail: 1.9, trees: 950, near: 300, fine: 700 },
-  high: { ratio: 2, shadow: 2048, detail: 2.4, trees: 1500, near: 480, fine: 1200 },
+  low: { ratio: 1, shadow: 0, detail: 1.3, trees: 500, near: 160, fine: 220 },
+  medium: { ratio: 1.5, shadow: 1536, detail: 1.9, trees: 950, near: 300, fine: 420 },
+  high: { ratio: 2, shadow: 2048, detail: 2.4, trees: 1500, near: 480, fine: 800 },
 };
 
 /** Owns the renderer and everything drawn for one city. */
@@ -85,7 +85,7 @@ export class View {
     const texel = (half * 2) / sun.shadow.mapSize.x, snap = Math.max(texel * 4, half * 0.08);
     const x = Math.round(t.x / snap) * snap, z = Math.round(t.z / snap) * snap, size = Math.pow(1.12, Math.ceil(Math.log(half) / Math.log(1.12)));
     const key = `${x.toFixed(1)},${z.toFixed(1)},${size.toFixed(1)}`;
-    const want = key !== this.lastShadow || this.env.moving || this.land.busy || this.trees.busy;
+    const want = key !== this.lastShadow || this.env.moving || this.land.busy || this.trees.busy || this.buildings.busy;
     if (!want || (this.frames % 3 && this.lastShadow !== '')) return;
     this.lastShadow = key;
     const y = Math.max(0, this.game.terrain.heightAt(x, z)), far = size * 2 + 900;
@@ -110,7 +110,7 @@ export class View {
     this.land.update(eye, s.detail, budget);
     this.trees.group.visible = this.rig.dist < 2600;
     if (this.trees.group.visible) this.trees.update(eye, this.rig.target, Math.min(s.trees * 1.8, s.trees + this.rig.dist * 0.4), s.near, budget);
-    this.buildings.update(eye, s.fine);
+    this.buildings.update(eye, s.fine * this.scale, draw ? budget * 0.6 : 50);
     this.roads.update(this.rig.dist);
     this.roads.ghosts.visible = this.showTunnels;
     if (!draw) return;
@@ -122,13 +122,13 @@ export class View {
   private adapt(dt: number): void {
     if (dt <= 0 || dt > 0.5) return;
     this.fps += (1 / dt - this.fps) * 0.05;
-    if (this.land.busy || this.trees.busy) return;
+    if (this.land.busy || this.trees.busy || this.buildings.busy) return;
     this.slow = this.fps < 29 ? this.slow + dt : 0;
     this.fast = this.fps > 52 ? this.fast + dt : 0;
     if (this.slow > 2.5 && this.scale > 0.55) { this.scale = Math.max(0.55, this.scale - 0.15); this.slow = 0; this.resize(); }
     else if (this.fast > 12 && this.scale < 1) { this.scale = Math.min(1, this.scale + 0.1); this.fast = 0; this.resize(); }
   }
   /** Runs frames until all nearby land and trees are ready. For tests and first load. */
-  settle(max = 400): void { for (let i = 0; i < max && (i < 3 || this.land.busy || this.trees.busy); i++) this.frame(0.016, false); this.lastShadow = ''; this.frame(0.016); }
+  settle(max = 400): void { for (let i = 0; i < max && (i < 3 || this.land.busy || this.trees.busy || this.buildings.busy); i++) this.frame(0.016, false); this.lastShadow = ''; this.frame(0.016); }
   pose(): Pose { return { ...this.rig.goal }; }
 }

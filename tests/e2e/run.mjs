@@ -159,6 +159,19 @@ try {
     await tap('Undo');
     assert.equal(await net(), saved);
   });
+  await step('a road dragged past the city edge stops at it', async () => {
+    await look({ x: -2700, z: 100, dist: 900, yaw: 0, pitch: 1.2 });
+    await tap('Roads');
+    const w = (x, z) => ev(([x, z]) => app.view.rig.project({ x, y: Math.max(0, app.game.terrain.heightAt(x, z)), z }), [x, z]);
+    await drag(await w(-2560, 60), await w(-3060, 0));
+    await settled();
+    const r = await ev(() => ({ ok: app.draw.plan.ok, x: app.draw.handle('b').x, border: app.view.preview.border.visible, issues: app.draw.plan.issues.map((i) => i.text) }));
+    assert.ok(r.ok, r.issues.join());
+    assert.ok(Math.abs(r.x + 2980) < 1, `ended at ${r.x}`);
+    assert.ok(r.border);
+    if (shots) await page.screenshot({ path: `${shots}/9-edge.png` });
+    await tap('Cancel');
+  });
   await step('export, new city, refuse a damaged file, import', async () => {
     const [d] = await Promise.all([page.waitForEvent('download'), ev(() => app.exportFile())]);
     const text = await readFile(await d.path(), 'utf8');

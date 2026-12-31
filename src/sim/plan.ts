@@ -240,7 +240,7 @@ export function planRoute(net: Network, terrain: Terrain, draft: Draft): Plan {
     rad = Math.min(rad, r);
     if (r < type.minRadius) issues.push({ level: 'block', code: 'radius', text: `Curve is ${Math.round(r)} m. ${type.name} needs ${type.minRadius} m or wider.`, s0: joints[i], s1: joints[i + 1] });
   });
-  if (path.pts.some((p) => Math.abs(p.x) > CITY_HALF || Math.abs(p.z) > CITY_HALF)) issues.push({ level: 'block', code: 'bounds', text: 'This leaves the city area.' });
+  if (path.pts.some((p) => Math.abs(p.x) > CITY_HALF || Math.abs(p.z) > CITY_HALF)) issues.push({ level: 'block', code: 'bounds', text: 'This crosses the city edge. Move it back inside the glowing line.' });
   let steep = 0, steepAt = 0;
   for (let i = 1; i < path.pts.length; i++) {
     const a = path.pts[i - 1]!, b = path.pts[i]!, g = Math.abs(b.y - a.y) / (b.s - a.s || 1);

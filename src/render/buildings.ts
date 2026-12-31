@@ -1,180 +1,152 @@
 import * as THREE from 'three';
-import { rng } from '../sim/terrain';
 import type { Building } from '../sim/town';
 import type { Game } from '../game';
+import { design } from './architect';
 import { GLSL, useShared } from './env';
+import { Mesh } from './shapes';
 
-const CHUNK = 420;
-/** How a face is finished: plain, flats, glass, shop front, house, tiled roof. */
-const F = { plain: 0, flats: 1, glass: 2, shop: 3, house: 4 } as const;
-interface Box { x: number; y: number; z: number; w: number; h: number; d: number; rot: number; col: number; face: number; seed: number; fine?: boolean }
-
-const WALLS = [0xcfc6b4, 0xb9ab95, 0xd8d3c7, 0xa7a398, 0xc2a98a, 0xb58f78, 0xc9bfae, 0x9fa6a6, 0xd2bfa0, 0xb7b9b4];
-const HOUSE = [0xd6c7a8, 0xc7a98a, 0xe0dccf, 0xb9c0b6, 0xcfa98c, 0xd9cfae, 0xa9b7bd];
-const ROOF = [0x8a4a35, 0x7a4334, 0x9a5b40, 0x6e6259, 0x84523c];
-const GLASS = [0x5f7885, 0x4e6571, 0x6d8580, 0x7a8791, 0x56666e];
-const SIGN = [0xb5442f, 0x2f6e8c, 0xd29a2e, 0x3f7a55, 0x7b4a78, 0xe8e2d4];
-
-function parts(b: Building): { boxes: Box[]; roof: Box | null } {
-  const r = rng(Math.floor(b.seed * 4294967295)), boxes: Box[] = [], pick = <T,>(a: T[]) => a[Math.floor(r() * a.length)]!;
-  const co = Math.cos(b.rot), si = Math.sin(b.rot);
-  const add = (lx: number, ly: number, lz: number, w: number, h: number, d: number, col: number, face: number = F.plain, fine = false) =>
-    boxes.push({ fine, x: b.x + lx * co + lz * si, y: b.y + ly, z: b.z - lx * si + lz * co, w, h, d, rot: b.rot, col, face, seed: b.seed });
-  const { w, d, h } = b;
-  const services = (top: number, tw: number, td: number) => {
-    add((r() - 0.5) * tw * 0.4, top, (r() - 0.5) * td * 0.4, 4.2, 2.7, 3.6, 0xb7b1a5, F.plain, true);
-    for (let i = 0; i < 1 + Math.floor(r() * 3); i++) add((r() - 0.5) * tw * 0.7, top, (r() - 0.5) * td * 0.7, 1.7, 1.8, 1.7, r() < 0.5 ? 0x2e3134 : 0xc4c6c4, F.plain, true);
-  };
-  const parapet = (top: number, tw: number, td: number, col: number) => {
-    for (const s of [-1, 1]) { add(0, top, s * (td / 2 - 0.12), tw, 1, 0.24, col, F.plain, true); add(s * (tw / 2 - 0.12), top, 0, 0.24, 1, td, col, F.plain, true); }
-  };
-  if (b.kind === 'house') {
-    const col = pick(HOUSE);
-    add(0, -1, 0, w, h + 1, d, col, F.house);
-    add(0, 0, d / 2 + 0.7, w * 0.4, 0.3, 1.5, 0x9d978c, F.plain, true);
-    add(0, 2.7, d / 2 + 0.8, w * 0.46, 0.16, 1.7, 0xa09a8e, F.plain, true);
-    if (r() < 0.62) return { boxes, roof: { x: b.x, y: b.y + h, z: b.z, w: w + 1.1, h: 2.2 + r() * 1.1, d: d + 1.1, rot: b.rot, col: pick(ROOF), face: 0, seed: b.seed } };
-    parapet(h, w, d, col);
-    add(w * 0.25, h, -d * 0.2, 1.5, 1.6, 1.5, 0x2e3134, F.plain, true);
-    return { boxes, roof: null };
-  }
-  if (b.kind === 'shed') {
-    add(0, -1, 0, w, h + 1, d, pick([0x9aa3a6, 0xa8a596, 0x8597a0]));
-    return { boxes, roof: { x: b.x, y: b.y + h, z: b.z, w: w + 0.8, h: 2.4, d: d + 0.8, rot: b.rot, col: 0x7f8a8e, face: 0, seed: b.seed } };
-  }
-  const col = pick(WALLS);
-  if (b.kind === 'shop') {
-    add(0, -1, 0, w, 4.8, d, 0x8b867c, F.shop);
-    add(0, 3.8, 0, w, h - 3.8, d, col, F.flats);
-    add(0, 3.35, d / 2 + 0.75, w * 0.96, 0.14, 1.5, pick(SIGN));
-    add((r() - 0.5) * w * 0.2, 3.7, d / 2 + 0.12, w * 0.7, 1, 0.2, pick(SIGN), F.plain, true);
-  } else if (b.kind === 'flats') {
-    add(0, -1, 0, w, h + 1, d, col, F.flats);
-    const bays = Math.max(1, Math.floor(w / 6.5));
-    for (let f = 1; f < Math.floor(h / 3.2); f++) for (let k = 0; k < bays; k++) {
-      const x = ((k + 0.5) / bays - 0.5) * w;
-      add(x, f * 3.2 - 0.1, d / 2 + 0.6, 3.2, 1.05, 1.2, f % 2 ? 0xd9d4c8 : col, F.plain, true);
-    }
-  } else if (b.kind === 'office') {
-    add(0, -1, 0, w, h + 1, d, r() < 0.55 ? pick(GLASS) : col, r() < 0.55 ? F.glass : F.flats);
-    if (r() < 0.6) add(w * 0.32, -1, d * 0.1, w * 0.28, h + 4, d * 0.92, pick(WALLS));
-    add(0, 4.2, d / 2 + 1.1, w * 0.4, 0.25, 2.4, 0xc9c6be, F.plain, true);
-  } else {
-    const gl = pick(GLASS), step = 0.55 + r() * 0.25;
-    add(0, -1, 0, w * 1.25, 9.4, d * 1.2, col, F.shop);
-    add(0, 8.4, 0, w, h * step - 8.4, d, gl, F.glass);
-    add(0, h * step, 0, w * 0.82, h * (1 - step), d * 0.82, gl, F.glass);
-    for (const s of [-1, 1]) add((s * w) / 2, 8.4, 0, 0.9, h * step - 7, d * 0.24, 0xc7c3ba);
-    parapet(h * step, w, d, 0xb9b6ae);
-    parapet(h, w * 0.82, d * 0.82, 0xb9b6ae);
-    services(h, w * 0.6, d * 0.6);
-    if (r() < 0.45) add(0, h, 0, 0.4, 12 + r() * 14, 0.4, 0xc5c8ca);
-    return { boxes, roof: null };
-  }
-  parapet(h, w, d, col);
-  services(h, w, d);
-  return { boxes, roof: null };
-}
+const CHUNK = 260;
 
 function facade(): THREE.Material {
-  const m = new THREE.MeshLambertMaterial();
+  const m = new THREE.MeshLambertMaterial({ vertexColors: true });
   m.onBeforeCompile = (s) => {
     useShared(s);
     s.vertexShader = s.vertexShader.replace('#include <common>', `#include <common>
-      attribute vec4 dims; varying vec3 vL,vLN,vW,vWN; flat varying vec4 vDim; attribute float bid; flat varying float vId; flat varying float vSide;`)
+      attribute vec2 wall; attribute vec4 info; varying vec2 vU; varying vec3 vW,vWN; flat varying vec3 vI;`)
       .replace('#include <begin_vertex>', `#include <begin_vertex>
-      vL=(position+vec3(.5,0.,.5))*dims.xyz; vLN=normal; vDim=dims; vId=floor(bid*997.)/97.; vSide=normal.x*1.3+normal.z*2.1; vW=(modelMatrix*instanceMatrix*vec4(position,1.)).xyz; vWN=normalize(mat3(instanceMatrix)*(normal/vec3(dot(instanceMatrix[0],instanceMatrix[0]),dot(instanceMatrix[1],instanceMatrix[1]),dot(instanceMatrix[2],instanceMatrix[2]))));`);
+      vU=wall; vI=info.xyz; vW=(modelMatrix*vec4(position,1.)).xyz; vWN=normal;`);
     s.fragmentShader = s.fragmentShader.replace('#include <common>', `#include <common>
-      varying vec3 vL,vLN,vW,vWN; flat varying vec4 vDim; flat varying float vId; flat varying float vSide; vec3 vGlow; ${GLSL}`)
+      varying vec2 vU; varying vec3 vW,vWN; flat varying vec3 vI; vec3 vGlow; ${GLSL}
+      vec2 boxIn(vec2 p,vec2 lo,vec2 hi,vec2 px){ return smoothstep(lo-px,lo+px,p)*(1.-smoothstep(hi-px,hi+px,p)); }`)
       .replace('#include <color_fragment>', `#include <color_fragment>
       vGlow=vec3(0.);
-      { float side=step(abs(vLN.y),.5), face=vDim.w; float grime=texture2D(uNoise,vec2(vL.x+vL.z,vL.y*.4)/27.+vId).r;
-        if(side<.5){ diffuseColor.rgb=mix(diffuseColor.rgb,vec3(.42,.41,.39),face>.5?.75:.15)*(.78+.4*texture2D(uNoise,vW.xz/17.).r); }
-        else {
-          diffuseColor.rgb*=.8+.32*grime;
-          if(face>.5){
-            float u=abs(vLN.x)>.5?vL.z:vL.x, W=abs(vLN.x)>.5?vDim.z:vDim.x;
-            float fh=3.2, bw=face<1.5?3.1:face<2.5?1.55:face<3.5?3.4:3.6; float nb=max(1.,floor(W/bw)); bw=W/nb;
-            vec2 cell=vec2(floor(u/bw+1e-3),floor(vL.y/fh+1e-3)), f=vec2(fract(u/bw),fract(vL.y/fh)); vec2 px=fwidth(vec2(u/bw,vL.y/fh))+1e-4;
-            vec2 lo=face<1.5?vec2(.24,.3):face<2.5?vec2(.045,.13):face<3.5?vec2(.06,.12):vec2(.3,.32), hi=face<1.5?vec2(.76,.82):face<2.5?vec2(.955,.98):face<3.5?vec2(.94,.8):vec2(.7,.8);
-            vec2 e=smoothstep(lo-px,lo+px,f)*(1.-smoothstep(hi-px,hi+px,f)); float win=e.x*e.y;
-            float avg=(hi.x-lo.x)*(hi.y-lo.y); win=mix(win,avg,smoothstep(.35,1.1,max(px.x,px.y)));
-            float h=hash1(cell+vec2(vId,vSide));
-            vec3 V=normalize(cameraPosition-vW), R=reflect(-V,vWN); float fr=.1+.75*pow(1.-max(dot(vWN,V),0.),3.);
-            R.xz+=(h-.5)*.05; vec3 sky=mix(uSkyLow,uSkyTop,1.-exp(-max(R.y,0.)*3.5)); sky=mix(sky*.42,sky,smoothstep(-.12,.12,R.y));
-            vec3 pane=face>1.5&&face<2.5?diffuseColor.rgb*.3:vec3(.05,.065,.075); pane*=.7+.6*h;
-            float sun=pow(max(dot(R,uSunDir),0.),90.);
-            diffuseColor.rgb=mix(diffuseColor.rgb*(face>1.5&&face<2.5?1.2:1.),pane,win);
-            vGlow=win*(sky*fr*(face>1.5&&face<2.5?1.:.55)+uSunCol*sun*.9)*(1.-uNight*.55);
-            float on=step(face>2.5&&face<3.5?.3:.7,hash1(cell*1.7+vec2(vSide,vId)+.37)); float warm=hash1(cell.yx+vId);
-            vGlow+=win*on*smoothstep(.15,.8,uNight)*mix(vec3(1.,.62,.28),vec3(.95,.9,.78),warm)*(.35+.65*h)*.95;
-          }
+      { float face=floor(vI.x+.5), id=vI.y*.37; vec3 N=normalize(vWN), V=normalize(cameraPosition-vW);
+        vec3 grain=texture2D(uNoise,(abs(N.y)>.5?vW.xz:vec2(vW.x+vW.z,vW.y*.35))/23.+id).rgb;
+        vec2 fw=fwidth(vU)+1e-4; float px=max(fw.x,fw.y);
+        bool windows=(face>.5&&face<5.5);
+        if(!windows){
+          diffuseColor.rgb*=.84+.3*grain.r;
+          if(face>5.5&&face<6.5){ float r=abs(fract(vU.y/.42)-.5), c=abs(fract(vU.x/.3)-.5); float k=1.-smoothstep(.1,.6,px); diffuseColor.rgb*=1.+k*(.5*(r-.25)+.35*(c-.25)); diffuseColor.rgb*=.86+.3*hash1(floor(vec2(vU.x/.3,vU.y/.42))+id)*k+.15*(1.-k); }
+          else if(face>6.5&&face<7.5) diffuseColor.rgb*=.6+.9*texture2D(uNoise,vW.xz/3.).g;
+          else if(face>7.5&&face<8.5){ vec2 g=abs(fract(vU/.5)-.5); diffuseColor.rgb+=step(.46,max(g.x,g.y))*.12; vec3 R=reflect(-V,N); vGlow=mix(uSkyLow,uSkyTop,.6)*(.1+.5*pow(1.-max(dot(N,V),0.),3.))*(1.-uNight*.8); }
+          else if(face>8.5&&face<9.5){ vec2 g=abs(fract(vW.xz/2.4)-.5); diffuseColor.rgb*=.92-.1*step(.487,max(g.x,g.y))*(1.-smoothstep(.04,.2,px))+.12*(grain.g-.5); }
+          else if(face>9.5&&face<10.5) diffuseColor.rgb*=1.-.16*(1.-smoothstep(.06,.3,px))*step(.5,fract(vU.x/.34));
+          else if(face>10.5) vGlow=diffuseColor.rgb*smoothstep(.2,.8,uNight)*.7;
+        } else {
+          bool glass=face>1.5&&face<2.5, shop=face>2.5&&face<3.5, ribbon=face>4.5; float bw=face<1.5?3.2:glass?1.5:shop?3.6:ribbon?2.4:3.4, fh=3.2;
+          vec2 cell=floor(vU+1e-3), f=fract(vU); float h=hash1(cell+vec2(id,vI.z)), h2=hash1(cell.yx*1.3+vec2(vI.z,id)+.71);
+          bool ground=cell.y<.5&&!shop;
+          vec2 lo=glass?vec2(.03,.2):shop?vec2(.05,.06):ribbon?vec2(.02,.32):vec2(.27,.3), hi=glass?vec2(.97,.98):shop?vec2(.95,.82):ribbon?vec2(.98,.86):vec2(.73,.82);
+          // Some flats have tall balcony doors, and some walls are left blank.
+          bool blank=false;
+          if(face<1.5){ float t=hash1(vec2(cell.x*3.1+vI.z,id)); if(t>.62){lo=vec2(.16,.04);hi=vec2(.84,.82);} else if(t<.16){lo=vec2(.38,.52);hi=vec2(.62,.8);} }
+          if(face>3.5&&face<4.5) blank=hash1(vec2(cell.x*2.3+vI.z,cell.y+id))<.22;
+          vec2 e=boxIn(f,lo,hi,fw*.6); float open=blank?0.:e.x*e.y, far=smoothstep(.22,.8,px), avg=blank?0.:(hi.x-lo.x)*(hi.y-lo.y);
+          // Glass sits back from the wall: slide the view into the opening and see whether it meets the side.
+          float D=glass?.1:shop?.5:.28, c=max(dot(N,V),.12); vec3 T=vec3(-N.z,0.,N.x);
+          vec2 q=f-vec2(dot(V,T)/bw,V.y/fh)*D/c, ee=boxIn(q,lo,hi,fw*.6); float seen=mix(ee.x*ee.y,1.,far);
+          vec3 wallCol=diffuseColor.rgb*(.84+.3*grain.r);
+          wallCol*=1.-.18*smoothstep(.45,.8,texture2D(uNoise,vec2((vW.x+vW.z)/3.1,vW.y/60.)+id).g);
+          vec2 r=(q-lo)/(hi-lo); float frame=glass?.0:.035;
+          float bars=glass?max(step(.985,f.x)+step(f.x,.015),0.):max(max(step(r.x,frame*1.6)+step(1.-frame*1.6,r.x),step(r.y,frame*1.4)+step(1.-frame*1.4,r.y)),step(abs(r.x-.5),frame*.7)); bars=clamp(bars,0.,1.)*(1.-far);
+          vec3 R=reflect(-V,N); R.xz+=(h-.5)*.05; float fr=(glass?.2:.1)+.75*pow(1.-max(dot(N,V),0.),3.);
+          vec3 sky=mix(uSkyLow,uSkyTop,1.-exp(-max(R.y,0.)*3.5)); sky=mix(sky*.38,sky,smoothstep(-.12,.14,R.y));
+          // Reflections of a skyline break up large glass walls.
+          float line=.1+.16*texture2D(uNoise,vec2(atan(R.x,R.z)*.35,id)).r; if(glass||ribbon) sky*=mix(.62,1.,smoothstep(line-.03,line+.03,R.y));
+          float curtain=step(.42,h2)*(1.-(glass?.0:1.)*step(.3,abs(r.x-.5)*step(.75,h2)*0.)); float drape=(glass||shop)?0.:step(r.x,.18+.35*h)+step(.82-.3*h2,r.x);
+          vec3 inside=mix(vec3(.035,.045,.052),vec3(.09,.085,.075),h); inside=mix(inside,mix(vec3(.42,.38,.31),vec3(.3,.34,.36),h)*.8,clamp(drape,0.,1.)*curtain);
+          if(shop) inside=mix(vec3(.10,.085,.07),vec3(.28,.2,.13),h)*(.5+.7*r.y);
+          if(glass) inside=diffuseColor.rgb*(.2+.2*h);
+          vec3 pane=mix(inside,glass?diffuseColor.rgb*.75:mix(wallCol,vec3(.75),.35),bars);
+          vec3 jamb=wallCol*(q.y>hi.y?.42:q.y<lo.y?1.05:.66);
+          vec3 opening=mix(jamb,pane,seen);
+          vec3 solid=glass?mix(diffuseColor.rgb*.55,vec3(.5),.12):wallCol;
+          if(!glass&&!shop&&!blank){ float sill=step(abs(f.y-lo.y+.018),.02)*step(lo.x-.04,f.x)*step(f.x,hi.x+.04); float lintel=step(abs(f.y-hi.y-.03),.03)*step(lo.x-.05,f.x)*step(f.x,hi.x+.05); solid=mix(solid,mix(solid,vec3(.8,.78,.72),.55),(sill+lintel)*(1.-far)); }
+          if(ribbon) solid*=1.-.1*step(.94,f.y);
+          // Floor line and the soft dirt near the ground.
+          solid*=1.-.1*(1.-far)*step(f.y,.025); solid*=mix(.78,1.,smoothstep(0.,.6,vU.y));
+          float w=mix(open,avg,far); diffuseColor.rgb=mix(solid,opening,w);
+          float lit=w*seen*(1.-bars);
+          vGlow=lit*(sky*fr+uSunCol*pow(max(dot(R,uSunDir),0.),90.)*.9)*(1.-uNight*.55);
+          float on=step(shop?.2:glass?.62:.58,hash1(cell*1.7+vec2(vI.z,id)+.37)); vec3 warm=mix(vec3(1.,.6,.27),vec3(1.,.88,.7),hash1(cell.yx+id));
+          vGlow+=lit*on*smoothstep(.15,.8,uNight)*warm*(.3+.6*h)*(1.-.45*clamp(drape,0.,1.)*curtain)*.95;
         } }`)
       .replace('#include <emissivemap_fragment>', 'totalEmissiveRadiance+=vGlow;');
   };
   return m;
 }
 
-interface Chunk { list: Building[]; x: number; z: number; walls: THREE.InstancedMesh | null; fine: THREE.InstancedMesh | null; roofs: THREE.InstancedMesh | null; key: string }
+interface Chunk { list: Building[]; x: number; z: number; key: string; far: THREE.Mesh | null; near: THREE.Mesh | null }
 
-/** Scenery buildings, drawn as instanced boxes with windows worked out in the shader. */
+/** Scenery buildings. Every chunk has a light version, and a detailed one made only when the eye is close. */
 export class Buildings {
   readonly group = new THREE.Group();
   private readonly chunks = new Map<string, Chunk>();
-  private readonly wall = facade();
-  private readonly tile = new THREE.MeshLambertMaterial({ flatShading: true });
-  private readonly cube = new THREE.BoxGeometry(1, 1, 1).translate(0, 0.5, 0);
-  private readonly gable: THREE.BufferGeometry;
+  private readonly mat = facade();
+  /** True while detailed buildings nearby are still waiting to be made. */
+  busy = false;
 
   constructor(private readonly game: Game) {
-    const g = new THREE.BufferGeometry(), a = 0.5, t = 0.28;
-    // Hipped roof.
-    const p = { a: [-a, 0, -a], b: [a, 0, -a], c: [a, 0, a], d: [-a, 0, a], e: [-t, 1, 0], f: [t, 1, 0] };
-    const tri = [p.a, p.e, p.f, p.a, p.f, p.b, p.c, p.f, p.e, p.c, p.e, p.d, p.d, p.e, p.a, p.b, p.f, p.c, p.a, p.b, p.c, p.a, p.c, p.d];
-    g.setAttribute('position', new THREE.Float32BufferAttribute(tri.flat(), 3));
-    g.computeVertexNormals();
-    this.gable = g;
     for (const b of game.buildings) {
       const ix = Math.floor(b.x / CHUNK), iz = Math.floor(b.z / CHUNK), k = `${ix},${iz}`;
       let c = this.chunks.get(k);
-      if (!c) this.chunks.set(k, (c = { list: [], x: (ix + 0.5) * CHUNK, z: (iz + 0.5) * CHUNK, walls: null, fine: null, roofs: null, key: '?' }));
+      if (!c) this.chunks.set(k, (c = { list: [], x: (ix + 0.5) * CHUNK, z: (iz + 0.5) * CHUNK, key: '?', far: null, near: null }));
       c.list.push(b);
     }
     this.sync();
   }
+  /** Level the plot is built up to: the highest ground beneath it, within reason. */
+  private ground(b: Building): number {
+    const t = this.game.terrain, c = Math.cos(b.rot), s = Math.sin(b.rot);
+    let y = b.y;
+    for (const u of [-0.6, 0, 0.6]) for (const v of [-0.6, 0, 0.6]) y = Math.max(y, t.heightAt(b.x + u * b.w * c + v * b.d * s, b.z - u * b.w * s + v * b.d * c));
+    return Math.min(y, b.y + 3);
+  }
+  private put(c: Chunk, m: Mesh): THREE.Mesh | null {
+    if (m.empty) return null;
+    const o = new THREE.Mesh(m.build(c.x, c.z), this.mat);
+    o.position.set(c.x, 0, c.z);
+    o.castShadow = o.receiveShadow = true;
+    this.group.add(o);
+    return o;
+  }
+  private make(c: Chunk, detailed: boolean): THREE.Mesh | null {
+    const m = new Mesh();
+    for (const b of c.list) if (!this.game.gone.has(b.id)) design(b, this.ground(b), m, detailed ? m : null);
+    return this.put(c, m);
+  }
+  private drop(o: THREE.Mesh | null): null { o?.removeFromParent(); o?.geometry.dispose(); return null; }
   sync(): void {
-    const m = new THREE.Matrix4(), q = new THREE.Quaternion(), up = new THREE.Vector3(0, 1, 0), v = new THREE.Vector3(), s = new THREE.Vector3(), col = new THREE.Color();
     for (const c of this.chunks.values()) {
       const key = c.list.filter((b) => this.game.gone.has(b.id)).map((b) => b.id).join();
       if (key === c.key) continue;
       c.key = key;
-      for (const o of [c.walls, c.fine, c.roofs]) if (o) { o.removeFromParent(); o.geometry.dispose(); o.dispose(); }
-      const boxes: Box[] = [], roofs: Box[] = [];
-      for (const b of c.list) { if (this.game.gone.has(b.id)) continue; const p = parts(b); boxes.push(...p.boxes); if (p.roof) roofs.push(p.roof); }
-      const make = (list: Box[], geo: THREE.BufferGeometry, mat: THREE.Material) => {
-        if (!list.length) return null;
-        const g = geo.clone(), dims = new Float32Array(list.length * 4), ids = new Float32Array(list.length), o = new THREE.InstancedMesh(g, mat, list.length);
-        list.forEach((b, i) => {
-          q.setFromAxisAngle(up, b.rot);
-          o.setMatrixAt(i, m.compose(v.set(b.x - c.x, b.y, b.z - c.z), q, s.set(b.w, b.h, b.d)));
-          o.setColorAt(i, col.set(b.col));
-          dims.set([b.w, b.h, b.d, b.face], i * 4); ids[i] = b.seed;
-        });
-        g.setAttribute('dims', new THREE.InstancedBufferAttribute(dims, 4));
-        g.setAttribute('bid', new THREE.InstancedBufferAttribute(ids, 1));
-        o.position.set(c.x, 0, c.z);
-        o.castShadow = o.receiveShadow = true;
-        o.computeBoundingSphere();
-        this.group.add(o);
-        return o;
-      };
-      c.walls = make(boxes.filter((b) => !b.fine), this.cube, this.wall);
-      c.fine = make(boxes.filter((b) => b.fine), this.cube, this.wall);
-      c.roofs = make(roofs, this.gable, this.tile);
+      if (this.job?.c === c) this.job = null;
+      const near = c.near !== null;
+      this.drop(c.far); c.near = this.drop(c.near);
+      c.far = this.make(c, false);
+      if (near) { c.near = this.make(c, true); if (c.far) c.far.visible = c.near === null; }
     }
   }
-  /** Balconies, tanks and parapets are left out beyond `reach` metres. */
-  update(eye: THREE.Vector3, reach: number): void {
-    for (const c of this.chunks.values()) if (c.fine) c.fine.visible = Math.hypot(eye.x - c.x, eye.y, eye.z - c.z) < reach;
+  /** Detailed chunk being made, a few buildings per frame so that moving stays smooth. */
+  private job: { c: Chunk; m: Mesh; i: number } | null = null;
+  /** Swaps in detail within `reach` metres, nearest first, spending about `ms` per frame on it. */
+  update(eye: THREE.Vector3, reach: number, ms: number): void {
+    let next: Chunk | null = null, best = Infinity;
+    for (const c of this.chunks.values()) {
+      if (!c.far) continue;
+      const d = Math.hypot(Math.max(0, Math.abs(eye.x - c.x) - CHUNK / 2), Math.max(0, eye.y - c.far.geometry.boundingSphere!.center.y), Math.max(0, Math.abs(eye.z - c.z) - CHUNK / 2));
+      if (c.near && d > reach * 1.25) c.near = this.drop(c.near);
+      if (!c.near && d < reach && d < best) { best = d; next = c; }
+      c.far.visible = !c.near;
+    }
+    this.busy = next !== null;
+    if (!next) { this.job = null; return; }
+    const j = (this.job ??= { c: next, m: new Mesh(), i: 0 }), end = performance.now() + ms;
+    while (j.i < j.c.list.length && performance.now() < end) { const b = j.c.list[j.i++]!; if (!this.game.gone.has(b.id)) design(b, this.ground(b), j.m, j.m); }
+    if (j.i < j.c.list.length) return;
+    j.c.near = this.put(j.c, j.m);
+    if (j.c.near) j.c.far!.visible = false;
+    this.job = null;
   }
 }

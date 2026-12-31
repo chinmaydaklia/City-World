@@ -51,9 +51,11 @@ export class App {
   }
 
   // ---- Actions ----
+  private atEdge = false;
   setMode(m: Mode): void {
     this.draw.cancel();
     this.mode = m;
+    this.view.preview.border.visible = m === 'road';
     this.view.showTunnels = m !== 'look';
     this.select([]);
   }
@@ -78,6 +80,8 @@ export class App {
   private drafted(): void {
     const p = this.draw.plan;
     this.view.preview.plan(p);
+    if (this.draw.edge && !this.atEdge) this.ui.toast('City edge. Roads can run right up to this line.');
+    this.atEdge = this.draw.edge;
     this.lost = 0;
     if (p && this.held === null) {
       const s = new Space(), w = halfWidth(p.draft.type);
