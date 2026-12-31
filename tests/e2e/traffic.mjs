@@ -1,7 +1,7 @@
 // Stage 2 checks: traffic, junction control and trips, by touch. Used by run.mjs.
 import assert from 'node:assert/strict';
 
-export async function trafficSteps({ page, ev, tap, look, step, shot, net, view, J, saved }) {
+export async function trafficSteps({ page, drag, ev, tap, look, step, shot, net, view, J, saved }) {
   await step('traffic drives, pauses and speeds up', async () => {
     await tap('Explore'); await look(view);
     const time = () => ev(() => app.game.traffic.time);
@@ -49,6 +49,34 @@ export async function trafficSteps({ page, ev, tap, look, step, shot, net, view,
     await tap('Follow'); await tap('Speed 1 times'); await page.waitForTimeout(300);
     assert.ok(await ev(() => app.following)); await shot('12-vehicle');
     await ev(() => app.watch(null));
+  });
+  await step('a ready-made roundabout is placed, moved, turned, built and undone', async () => {
+    await look(view);
+    await tap('Roads'); await tap('Ready-made');
+    await page.getByRole('button', { name: /^Roundabout\. / }).tap();
+    const at = () => ev(() => [app.piece.x, app.piece.z, app.piece.rot]);
+    const a = await at();
+    await drag({ x: 200, y: 380 }, { x: 150, y: 300 });
+    assert.notDeepEqual(await at(), a);
+    await tap('Turn right');
+    // Clear land, so that the result does not depend on the town around it.
+    await ev(() => { app.hand = { x: -2600, z: 1500, turn: 0.4 }; app.placePiece(); app.view.rig.jump({ x: -2600, z: 1540, dist: 420, yaw: 0, pitch: 1.1 }); app.view.settle(); });
+    assert.equal(await ev(() => app.piece.why), null);
+    await shot('14-piece');
+    await page.getByRole('button', { name: /^Build, / }).tap();
+    assert.ok(await ev(() => [...app.game.traffic.graph.crosses.values()].some((c) => c.control === 'roundabout')));
+    await ev(() => app.view.settle()); await shot('15-piece-built');
+    await tap('Undo'); assert.equal(await net(), saved);
+    await tap('Line');
+  });
+  await step('a built road changes type, and back with undo', async () => {
+    await tap('Explore');
+    await ev(() => { const s = [...app.game.net.segs.values()].find((q) => q.type === 'lane'); const n = app.game.net.nodes.get(s.a); app.view.rig.jump({ x: n.x, z: n.z, dist: 200, yaw: 0, pitch: 1.1 }); app.view.settle(); app.select([s]); });
+    await tap('Change to Street');
+    assert.ok(await ev(() => app.selected[0].type === 'street'));
+    await ev(() => app.view.settle()); await shot('16-edit');
+    await tap('Undo'); assert.equal(await net(), saved);
+    await tap('Close');
   });
   await step('traffic view and level', async () => {
     await look({ ...view, dist: 1200 });

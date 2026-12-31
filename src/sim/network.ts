@@ -187,6 +187,28 @@ export function restyle(net: Network, id: number, change: Partial<Pick<Segment, 
   return { ...net, segs: new Map(net.segs).set(id, { ...old, ...change }) };
 }
 
+/** Turns a one-way road round. */
+export function reverse(net: Network, ids: readonly number[]): Network {
+  const segs = new Map(net.segs);
+  for (const id of ids) { const s = segs.get(id); if (s) segs.set(id, { ...s, a: s.b, b: s.a, c: [s.c[3], s.c[2], s.c[1], s.c[0]], ys: [...s.ys].reverse() }); }
+  return { ...net, segs };
+}
+/** Whole road that a piece belongs to: follows the same type straight on through junctions. */
+export function roadOf(net: Network, id: number): number[] {
+  const first = net.segs.get(id), out = new Set<number>([id]);
+  if (!first) return [];
+  for (const start of [true, false]) {
+    let seg = first, atA = start;
+    for (;;) {
+      const node = atA ? seg.a : seg.b, arms = armsOf(net, node), me = arms.find((a) => a.seg === seg && a.atA === atA);
+      const next = me && arms.filter((a) => a.seg !== seg && a.seg.type === seg.type && a.dx * me.dx + a.dz * me.dz < -0.8).sort((p, q) => p.dx * me.dx + p.dz * me.dz - (q.dx * me.dx + q.dz * me.dz))[0];
+      if (!next || out.has(next.seg.id)) break;
+      out.add(next.seg.id); seg = next.seg; atA = !next.atA;
+    }
+  }
+  return [...out];
+}
+
 export function setControl(net: Network, id: number, ctl: Control): Network {
   const n = net.nodes.get(id);
   return n ? { ...net, nodes: new Map(net.nodes).set(id, { ...n, ctl }) } : net;

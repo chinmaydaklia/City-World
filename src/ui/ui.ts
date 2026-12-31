@@ -1,12 +1,13 @@
 import type { App } from '../app';
 import { halfWidth, ROAD_TYPES, type BridgeStyle, type RoadType, type RoadTypeId } from '../sim/roadTypes';
-import { pathOf } from '../sim/network';
+import { pathOf, roadOf } from '../sim/network';
 import { COST_FACTOR } from '../sim/roadTypes';
 import type { HandleId } from '../tools/draw';
 import { canTurn, armName, armViews, controlOf, fitRing, greenOf, MAX_GREEN, MIN_GREEN, phasesOf, type Control, type ControlKind } from '../sim/junction';
 import { lightFor } from '../sim/lanes';
 import { TOWN, VILLAGES, type Building } from '../sim/town';
 import { VEHICLES, type Level, type Vehicle } from '../sim/traffic';
+import { PIECES, type PieceSpec } from '../sim/pieces';
 import type { CrossMode } from '../sim/plan';
 import type { Quality } from '../render/view';
 import './style.css';
@@ -35,6 +36,7 @@ const I = {
   bin: '<path d="M4 7h16M9 7V4h6v3M6 7l1 13h10l1-13M10 11v5M14 11v5"/>',
   undo: '<path d="M8 5 4 9l4 4M4 9h9a6 6 0 0 1 0 12h-3"/>', redo: '<path d="m16 5 4 4-4 4M20 9h-9a6 6 0 0 0 0 12h3"/>',
   flow: '<path d="M4 18c5 0 5-12 10-12h6M17 3l3 3-3 3M4 12h3M13 18h7"/>', pause: '<path d="M8 5v14M16 5v14"/>',
+  left: '<path d="M4 4v5h5M4.600 9A8 8 0 1 1 4 13"/>', right: '<path d="M20 4v5h-5M19.400 9A8 8 0 1 0 20 13"/>',
   menu: '<path d="M4 7h16M4 12h16M4 17h16"/>',
   day: '<circle cx="12" cy="12" r="4"/><path d="M12 3v2M12 19v2M3 12h2M19 12h2M5.6 5.6 7 7M17 17l1.4 1.4M18.4 5.6 17 7M7 17l-1.4 1.4"/>',
   evening: '<path d="M3 18h18M6 14a6 6 0 0 1 12 0M12 4v2M4.5 8 6 9.2M19.5 8 18 9.2M7 21.5h10"/>', night: '<path d="M19 14.5A8 8 0 0 1 9.500 5a7.500 7.500 0 1 0 9.500 9.500Z"/>',
@@ -57,6 +59,26 @@ function cut(t: RoadType): HTMLElement {
   const d = h('span', { class: 'cut' });
   d.innerHTML = `<svg width="${W * 0.86}" height="${H}" viewBox="0 0 ${W} ${H}" preserveAspectRatio="xMidYMid slice" style="border-radius:6px" aria-hidden="true">${m}</svg>`;
   return d;
+}
+
+/** Small plan of a ready-made junction. */
+function plan(p: PieceSpec): HTMLElement {
+  const W = 60, H = 34, col = (t: RoadTypeId) => (t === 'highway' ? '#eebc4a' : t === 'ramp' ? '#8fd8cd' : '#dfe5e6'), wide = (t: RoadTypeId) => (t === 'highway' || t === 'avenue' ? 5 : t === 'ramp' ? 1.8 : 3.4);
+  let m = '';
+  if (p.arms) {
+    for (const a of p.arms.at) { const r = (a * Math.PI) / 180; m += `<path d="M${W / 2} ${H / 2}l${Math.cos(r) * 22} ${Math.sin(r) * 16}" stroke="${col(p.arms.type)}" stroke-width="${wide(p.arms.type)}"/>`; }
+    if (p.control?.kind === 'roundabout') { const r = p.arms.type === 'avenue' ? 8.500 : 7; m += `<circle cx="${W / 2}" cy="${H / 2}" r="${r}" fill="#6f9448" stroke="#dfe5e6" stroke-width="${wide(p.arms.type) - 0.6}"/>`; }
+    if (p.control?.kind === 'signals') m += `<circle cx="${W / 2}" cy="${H / 2}" r="4.500" fill="#14282e"/><circle cx="${W / 2}" cy="${H / 2}" r="2.600" fill="#3ddc84"/>`;
+  } else for (const r of [...p.roads!].sort((a, b) => Number(a.type !== 'ramp') - Number(b.type !== 'ramp'))) {
+    const k = 0.062, q = r.pts.map(([x, z]) => `${(W / 2 + x * k * 1.25).toFixed(1)} ${(H / 2 + z * k * 0.9).toFixed(1)}`);
+    let d = `M${q[0]}`;
+    for (let i = 1; i < q.length; i += 3) d += `C${q[i]} ${q[i + 1]} ${q[i + 2]}`;
+    if (r.cross === 'over') m += `<path d="${d}" stroke="#14282e" stroke-width="${wide(r.type) + 2}"/>`;
+    m += `<path d="${d}" stroke="${col(r.type)}" stroke-width="${r.type === 'ramp' ? 1.8 : 3.600}"/>`;
+  }
+  const e = h('span', { class: 'cut' });
+  e.innerHTML = `<svg width="${W}" height="${H}" viewBox="0 0 ${W} ${H}" fill="none" aria-hidden="true">${m}</svg>`;
+  return e;
 }
 
 /** All on-screen controls. Rebuilds only the panel that changed. */
@@ -163,7 +185,7 @@ export class UI {
       h('button', { class: 'chip', click: () => file.click() }, 'Open a saved file'), file,
       h('button', { class: 'chip', click: () => { a.clearRoads(); close(); } }, 'Remove all roads (can be undone)'), fresh,
       h('dl', { class: 'help' },
-        ...([['Move', 'One finger in Explore, two while drawing'], ['Zoom, turn', 'Pinch and twist with two fingers'], ['Tilt', 'In Explore, slide two fingers up or down. Or drag the compass'], ['Draw', 'Choose Roads, then drag. Pull the middle handle to curve'], ['Height', 'Tap a handle, then use the wheel or a height button'], ['Edit', 'In Explore, tap a road']] as const).flatMap(([t, d]) => [h('dt', {}, t), h('dd', {}, d)]))));
+        ...([['Move', 'One finger in Explore, two while drawing'], ['Zoom, turn', 'Pinch and twist with two fingers'], ['Tilt', 'In Explore, slide two fingers up or down. Or drag the compass'], ['Draw', 'Choose Roads, then drag. Pull the middle handle to curve'], ['Height', 'Tap a handle, then use the wheel or a height button'], ['Edit', 'In Explore, tap a road to change its type, curve, ends or height'], ['Auto-join', 'When on, a new road joins roads and junctions near its ends']] as const).flatMap(([t, d]) => [h('dt', {}, t), h('dd', {}, d)]))));
     if (!m.open) m.showModal();
   }
 
@@ -183,12 +205,12 @@ export class UI {
     this.flowBtn.setAttribute('aria-pressed', String(a.overlay));
     const jn = a.junction === null ? null : a.game.net.nodes.get(a.junction);
     const issue = p?.issues.find((i) => i.level === 'block') ?? p?.issues[0];
-    const key = JSON.stringify([a.mode, d.type, d.shape, d.snapping, d.active, d.sel, d.cross, d.bridge, d.midAuto, d.isBent, d.canBend, p && [p.length.toFixed(0), p.cost.toFixed(0), p.minRadius.toFixed(0), p.maxSlope.toFixed(3), issue?.text, p.crossings.length, p.structure.some((i) => i.kind === 'bridge'), a.lost], sel.map((s) => s.id + s.bridge), jn && [jn.id, jn.ctl, this.fromArm, this.turnsOpen, a.arms(jn.id)?.arms.map((q) => q.arm.seg.id)], a.watched?.id, a.following, a.overlay, a.level]);
+    const key = JSON.stringify([a.mode, d.type, d.shape, d.snapping, d.active, d.sel, d.cross, d.bridge, d.midAuto, d.isBent, d.canBend, a.shelf, a.piece && [a.piece.spec.id, a.piece.why, a.piece.on, a.piece.roads.length, Math.round(a.piece.cost / 1e5)], p && [p.length.toFixed(0), p.cost.toFixed(0), p.minRadius.toFixed(0), p.maxSlope.toFixed(3), issue?.text, p.crossings.length, p.structure.some((i) => i.kind === 'bridge'), a.lost], sel.map((s) => s.id + s.bridge + s.type), jn && [jn.id, jn.ctl, this.fromArm, this.turnsOpen, a.arms(jn.id)?.arms.map((q) => q.arm.seg.id)], a.watched?.id, a.following, a.overlay, a.level]);
     if (key === this.key) return;
     this.key = key;
     this.panel.hidden = false;
     this.live = null;
-    if (a.mode === 'road') this.panel.replaceChildren(...(p ? this.draftRows() : this.typeRows()));
+    if (a.mode === 'road') this.panel.replaceChildren(...(a.shelf ? this.shelfRows() : p ? this.draftRows() : this.typeRows()));
     else if (sel.length) this.panel.replaceChildren(...this.pickedRows());
     else if (a.watched) this.panel.replaceChildren(...this.vehicleRows(a.watched));
     else if (jn && a.arms(jn.id)) this.panel.replaceChildren(...this.junctionRows(jn.id));
@@ -202,11 +224,25 @@ export class UI {
     const types = h('div', { class: 'types', role: 'group', 'aria-label': 'Road type' }, ...Object.values(ROAD_TYPES).map((t) => h('button', { 'aria-pressed': t.id === d.type, 'aria-label': `${t.name}. ${t.hint}`, click: () => { d.setType(t.id as RoadTypeId); a.ui.refresh(); } }, cut(t), t.name)));
     const keep = this.panel.querySelector('.types')?.scrollLeft ?? 0;
     requestAnimationFrame(() => { types.scrollLeft = keep; });
-    return [types,
-      h('div', { class: 'row' }, h('div', { class: 'seg', role: 'group', 'aria-label': 'Drawing style' },
-        h('button', { 'aria-pressed': d.shape === 'line', click: () => { d.shape = 'line'; this.refresh(); } }, 'Line and curve'), h('button', { 'aria-pressed': d.shape === 'free', click: () => { d.shape = 'free'; this.refresh(); } }, 'Freehand')),
-      h('button', { class: 'chip', 'aria-pressed': d.snapping, click: () => { d.snapping = !d.snapping; this.refresh(); } }, d.snapping ? 'Snap on' : 'Snap off')),
+    return [types, this.styleRow(),
       h('div', { class: 'note' }, d.active ? 'Now tap or drag to where the road should end.' : `${ROAD_TYPES[d.type].hint}. Drag on the map to draw.`)];
+  }
+  private styleRow(): HTMLElement {
+    const a = this.app, d = a.draw, way = (on: boolean, text: string, f: () => void) => h('button', { 'aria-pressed': on, click: () => { f(); this.refresh(); } }, text);
+    return h('div', { class: 'row' }, h('div', { class: 'seg', role: 'group', 'aria-label': 'Drawing style' },
+      way(!a.shelf && d.shape === 'line', 'Line', () => { a.setShelf(false); d.shape = 'line'; }), way(!a.shelf && d.shape === 'free', 'Freehand', () => { a.setShelf(false); d.shape = 'free'; }), way(a.shelf, 'Ready-made', () => a.setShelf(true))),
+      h('button', { class: 'chip', 'aria-pressed': d.snapping, click: () => a.setSnapping(!d.snapping) }, d.snapping ? 'Auto-join on' : 'Auto-join off'));
+  }
+  private shelfRows(): HTMLElement[] {
+    const a = this.app, p = a.piece, list = h('div', { class: 'types', role: 'group', 'aria-label': 'Ready-made junctions' }, ...PIECES.map((s) => h('button', { 'aria-pressed': p?.spec === s, 'aria-label': `${s.name}. ${s.hint}`, click: () => a.pickPiece(s) }, plan(s), s.name)));
+    const keep = this.panel.querySelector('.types')?.scrollLeft ?? 0;
+    requestAnimationFrame(() => { list.scrollLeft = keep; });
+    if (!p) return [list, this.styleRow(), h('div', { class: 'note' }, 'Choose one, then drag it into place. It fits itself to roads already there.')];
+    const lost = a.lost ? ` Replaces ${a.lost} building${a.lost > 1 ? 's' : ''}.` : '';
+    const where = p.why ?? (p.on === 'junction' ? (p.roads.length ? 'Adds the missing roads to this junction.' : 'Changes this junction to a new kind.') : p.on === 'road' ? 'Joined to the road here.' : 'Drag to move. Put it on a road to join it.') + lost;
+    return [list, h('div', { class: `note ${p.why ? 'bad' : ''}` }, where),
+      h('div', { class: 'row' }, h('button', { class: 'no', click: () => { a.dropPiece(); this.refresh(); } }, 'Cancel'), h('button', { class: 'no', 'aria-label': 'Turn left', click: () => a.turnPiece(-1) }, icon(I.left)), h('button', { class: 'no', 'aria-label': 'Turn right', click: () => a.turnPiece(1) }, icon(I.right)),
+        h('button', { class: 'go', disabled: !p.ok, click: () => a.buildPiece() }, p.cost ? `Build, ${money(p.cost)}` : 'Change'))];
   }
   private draftRows(): HTMLElement[] {
     const a = this.app, d = a.draw, p = d.plan!, t = ROAD_TYPES[d.type], rows: HTMLElement[] = [];
@@ -230,9 +266,15 @@ export class UI {
     const a = this.app, s = a.selected, one = s.length === 1 ? s[0]! : null, len = s.reduce((n, x) => n + pathOf(x).length, 0);
     const cost = s.reduce((n, x) => n + (a.game.structures.get(x.id) ?? []).reduce((c, i) => c + (i.s1 - i.s0) * ROAD_TYPES[x.type].cost * COST_FACTOR[i.kind], 0), 0);
     const rows: HTMLElement[] = [h('div', { class: 'row' }, h('h2', {}, one ? ROAD_TYPES[one.type].name : `${s.length} roads`), h('span', { class: 'note' }, `${metres(len)}${one ? `, ${ROAD_TYPES[one.type].speed} km/h` : ''}`))];
-    if (a.mode === 'look' && one) {
-      if (a.game.structures.get(one.id)?.some((i) => i.kind === 'bridge')) rows.push(this.choices<BridgeStyle>('Bridge', [['auto', 'Auto'], ['beam', 'Beam'], ['arch', 'Arch'], ['cable', 'Cable']], one.bridge, (b) => a.restyle(one.id, b)));
-      rows.push(h('div', { class: 'row' }, h('button', { class: 'no', click: () => a.select([]) }, 'Close'), h('button', { class: 'no', click: () => a.demolishSelected() }, 'Demolish'), h('button', { class: 'go', click: () => a.reshape(one) }, 'Reshape')));
+    if (a.mode === 'look' && s.length) {
+      const oneWay = s.every((x) => ROAD_TYPES[x.type].oneWay), types = h('div', { class: 'types small', role: 'group', 'aria-label': 'Change to' }, ...Object.values(ROAD_TYPES).map((t) => h('button', { 'aria-pressed': s.every((x) => x.type === t.id), 'aria-label': `Change to ${t.name}`, click: () => a.retype(t.id) }, cut(t), t.name)));
+      const keep = this.panel.querySelector('.types')?.scrollLeft ?? 0;
+      requestAnimationFrame(() => { types.scrollLeft = keep; });
+      rows.push(types);
+      const extra = [roadOf(a.game.net, s[0]!.id).length > s.length ? h('button', { class: 'chip', click: () => a.wholeRoad() }, 'Pick whole road') : null, oneWay ? h('button', { class: 'chip', click: () => a.reverse() }, 'Flip direction') : null];
+      if (extra.some(Boolean)) rows.push(h('div', { class: 'row' }, ...extra));
+      if (one && a.game.structures.get(one.id)?.some((i) => i.kind === 'bridge')) rows.push(this.choices<BridgeStyle>('Bridge', [['auto', 'Auto'], ['beam', 'Beam'], ['arch', 'Arch'], ['cable', 'Cable']], one.bridge, (b) => a.restyle(one.id, b)));
+      rows.push(h('div', { class: 'row' }, h('button', { class: 'no', click: () => a.select([]) }, 'Close'), h('button', { class: 'no', click: () => a.demolishSelected() }, 'Demolish'), one ? h('button', { class: 'go', click: () => a.reshape(one) }, 'Move and curve') : null));
     } else rows.push(h('div', { class: 'note' }, `Refund ${money(cost * 0.75)}`), h('div', { class: 'row' }, h('button', { class: 'no', click: () => a.select([]) }, 'Cancel'), h('button', { class: 'kill', click: () => a.demolishSelected() }, 'Demolish')));
     return rows;
   }

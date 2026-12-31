@@ -2,14 +2,16 @@ import { Game } from './game';
 import { View, type Quality } from './render/view';
 import { makeSave, parseSave, SaveError } from './save/format';
 import { readSave, writeSave } from './save/store';
-import type { Segment } from './sim/network';
+import { reverse, roadOf, type Segment } from './sim/network';
 import { kindAt } from './sim/profile';
-import { halfWidth, type BridgeStyle } from './sim/roadTypes';
+import { halfWidth, type BridgeStyle, type RoadTypeId } from './sim/roadTypes';
 import { displaced } from './sim/town';
 import { DrawTool, type HandleId } from './tools/draw';
 import { attachGestures, type Pointer } from './tools/gestures';
 import { UI } from './ui/ui';
 import { Space } from './sim/space';
+import { planPiece, type PiecePlan, type PieceSpec } from './sim/pieces';
+import { retype, type Plan } from './sim/plan';
 import { junctionOf, type Control, type Junction } from './sim/junction';
 import { LEVELS, STEP, type Level, type Pose3, type Vehicle } from './sim/traffic';
 
@@ -35,9 +37,13 @@ export class App {
   overlay = false;
   private behind = 0;
   private lastGoal = { x: 0, z: 0 };
+  /** Ready-made junctions: whether their list is showing, and the one being placed. */
+  shelf = false;
+  piece: PiecePlan | null = null;
+  private hand: { x: number; z: number; turn: number } | null = null;
   /** Buildings the current draft would replace. */
   lost = 0;
-  private held: HandleId | 'new' | null = null;
+  private held: HandleId | 'new' | 'piece' | null = null;
   private lens: { x: number; y: number } | null = null;
   private saveTimer = 0;
   private canSave = true;
@@ -65,6 +71,7 @@ export class App {
   // ---- Actions ----
   private atEdge = false;
   setMode(m: Mode): void {
+    this.dropPiece();
     this.draw.cancel();
     this.mode = m;
     this.view.preview.border.visible = m === 'road';
@@ -73,11 +80,52 @@ export class App {
     this.select([]);
   }
   undo(): void {
+    if (this.piece) { this.dropPiece(); this.ui.refresh(); return; }
     if (this.draw.active) { this.draw.cancel(); return; }
     if (!this.game.undo()) this.ui.toast('Nothing to undo');
     this.ui.refresh();
   }
-  redo(): void { this.draw.cancel(); this.game.redo(); this.ui.refresh(); }
+  redo(): void { this.dropPiece(); this.draw.cancel(); this.game.redo(); this.ui.refresh(); }
+  // ---- Ready-made junctions ----
+  setShelf(on: boolean): void { this.shelf = on; this.dropPiece(); this.draw.cancel(); this.ui.refresh(); }
+  pickPiece(spec: PieceSpec): void {
+    const g = this.view.rig.goal, size = spec.arms ? spec.arms.length * 3.6 : 1050;
+    if (g.dist < size) g.dist = size;
+    this.hand ??= { x: g.x, z: g.z, turn: 0 };
+    this.placePiece(spec);
+  }
+  /** Turns it by a small step, or by a quarter turn when it is held by a road already there. */
+  turnPiece(way: 1 | -1): void { if (!this.hand || !this.piece) return; this.hand.turn += way * (this.piece.on === 'land' ? Math.PI / 12 : Math.PI / 2); this.placePiece(); }
+  private placePiece(spec = this.piece?.spec): void {
+    if (!spec || !this.hand) return;
+    const p = (this.piece = planPiece(this.game.net, this.game.terrain, spec, this.hand, this.hand.turn, this.draw.snapping));
+    this.view.preview.plan(p.roads, !p.ok);
+    this.lost = this.held === null && p.ok ? this.countLost(p.roads) : 0;
+    this.ui.refresh();
+  }
+  private movePiece(dx: number, dz: number): void {
+    if (!this.hand) return;
+    const lim = 6100;
+    this.hand.x = Math.max(-lim, Math.min(lim, this.hand.x + dx)); this.hand.z = Math.max(-lim, Math.min(lim, this.hand.z + dz));
+    this.placePiece();
+  }
+  dropPiece(): void { if (!this.piece) return; this.piece = null; this.hand = null; this.lost = 0; this.view.preview.plan([]); }
+  buildPiece(): void {
+    const p = this.piece;
+    if (!p?.ok) return;
+    this.dropPiece();
+    this.game.adopt(p.net);
+    navigator.vibrate?.(12);
+    this.ui.toast(`${p.spec.name} built`);
+    this.ui.refresh();
+  }
+  private countLost(plans: readonly Plan[]): number {
+    const s = new Space();
+    for (const p of plans) { const w = halfWidth(p.draft.type); for (const q of p.path.pts) { const k = kindAt(p.structure, q.s); s.add({ owner: 0, x: q.x, z: q.z, r: w + 1, y0: k === 'bridge' ? q.y - 2 : k === 'tunnel' ? q.y - 1.5 : q.y - 60, y1: k === 'tunnel' ? q.y + 6 : q.y + 5 }); } }
+    let n = 0;
+    for (const id of displaced(this.game.buildings, s)) if (!this.game.gone.has(id)) n++;
+    return n;
+  }
   build(): void { if (this.draw.build()) { navigator.vibrate?.(12); this.ui.refresh(); } }
   select(s: Segment[]): void { this.selected = s; if (s.length) { this.junction = null; this.watch(null); } this.view.preview.picked(s, this.mode === 'kill'); this.ui.refresh(); }
   // ---- Traffic ----
@@ -134,7 +182,16 @@ export class App {
   }
 
   demolishSelected(): void { const ids = this.selected.map((s) => s.id); this.selected = []; this.game.demolish(ids); this.select([]); }
-  reshape(s: Segment): void { this.setMode('road'); this.draw.reshape(s); }
+  reshape(s: Segment): void { this.setMode('road'); this.shelf = false; this.draw.reshape(s); }
+  /** Changes the type of the picked roads. */
+  retype(type: RoadTypeId): void { const r = retype(this.game.net, this.selected.map((s) => s.id), type); if ('why' in r) this.ui.toast(r.why, 5000); else this.game.adopt(r.net); }
+  reverse(): void { this.game.adopt(reverse(this.game.net, this.selected.map((s) => s.id))); }
+  wholeRoad(): void { const n = this.game.net; this.select([...new Set(this.selected.flatMap((s) => roadOf(n, s.id)))].map((i) => n.segs.get(i)!)); }
+  setSnapping(on: boolean): void {
+    this.draw.snapping = on;
+    this.ui.toast(on ? 'New roads now join nearby roads and junctions by themselves.' : 'New roads now stay exactly where you let go.');
+    if (this.piece) this.placePiece(); else this.ui.refresh();
+  }
   restyle(id: number, b: BridgeStyle): void { this.game.setBridge(id, b); }
   clearRoads(): void { this.setMode('look'); this.game.clearRoads(); }
   toggleFlat(): void { this.view.rig.setFlat(!this.view.rig.flat); this.ui.refresh(); }
@@ -145,16 +202,10 @@ export class App {
 
   private drafted(): void {
     const p = this.draw.plan;
-    this.view.preview.plan(p);
+    if (!this.piece) this.view.preview.plan(p ? [p] : []);
     if (this.draw.edge && !this.atEdge) this.ui.toast('City edge. Roads can run right up to this line.');
     this.atEdge = this.draw.edge;
-    this.lost = 0;
-    if (p && this.held === null) {
-      const s = new Space(), w = halfWidth(p.draft.type);
-      for (const q of p.path.pts) { const k = kindAt(p.structure, q.s); s.add({ owner: 0, x: q.x, z: q.z, r: w + 1, y0: k === 'bridge' ? q.y - 2 : k === 'tunnel' ? q.y - 1.5 : q.y - 60, y1: k === 'tunnel' ? q.y + 6 : q.y + 5 }); }
-      const gone = displaced(this.game.buildings, s);
-      for (const id of gone) if (!this.game.gone.has(id)) this.lost++;
-    }
+    this.lost = p && this.held === null ? this.countLost([p]) : 0;
     this.ui.refresh();
   }
 
@@ -166,27 +217,30 @@ export class App {
       for (const id of ['m', 'a', 'b'] as const) { const h = d.hasRoad ? d.handle(id) : null; if (!h) continue; const q = rig.project(h), l = Math.hypot(q.x - p.x, q.y - p.y); if (l < best) { best = l; out = id; } }
       return out;
     };
-    let from: Pointer | null = null;
+    let from: Pointer | null = null, at = { x: 0, z: 0 };
     attachGestures(canvas, rig, {
       down: (p) => {
         from = p;
         if (this.mode !== 'road') return false;
+        if (this.shelf) { const q = this.piece && rig.ground(p.x, p.y); if (!q) return false; at = q; this.held = 'piece'; return true; }
         if (d.hasRoad) { this.held = grab(p); return this.held !== null; }
         this.held = 'new';
         return true;
       },
       move: (p) => {
+        if (this.held === 'piece') { const q = rig.ground(p.x, p.y); if (q) { this.movePiece(q.x - at.x, q.z - at.z); at = q; } return; }
         if (this.held === 'new') { if (!d.active) d.begin(from!.x, from!.y, reach(p)); d.extend(p.x, p.y, reach(p)); }
         else if (this.held) d.drag(this.held, p.x, p.y, reach(p));
         this.lens = p.touch ? p : null;
       },
-      up: () => { this.held = null; this.lens = null; d.release(); this.reveal(); },
-      abort: () => { const fresh = this.held === 'new'; this.held = null; this.lens = null; if (fresh) d.cancel(); else d.release(); },
+      up: () => { if (this.held === 'piece') { this.held = null; this.placePiece(); return; } this.held = null; this.lens = null; d.release(); this.reveal(); },
+      abort: () => { if (this.held === 'piece') { this.held = null; this.placePiece(); return; } const fresh = this.held === 'new'; this.held = null; this.lens = null; if (fresh) d.cancel(); else d.release(); },
       tap: (p) => {
         const h = this.held;
         this.held = null;
         if (this.mode === 'road') {
-          if (h === 'new') { if (d.active) { d.extend(p.x, p.y, reach(p)); d.release(); this.reveal(); } else d.begin(p.x, p.y, reach(p)); } else if (h) { d.sel = h; this.ui.refresh(); }
+          if (this.shelf) { if (this.piece && this.hand) { const q = rig.ground(p.x, p.y); if (q) this.movePiece(q.x - this.hand.x, q.z - this.hand.z); } return; }
+          if (h === 'new') { if (d.active) { d.extend(p.x, p.y, reach(p)); d.release(); this.reveal(); } else d.begin(p.x, p.y, reach(p)); } else if (h && h !== 'piece') { d.sel = h; this.ui.refresh(); }
           return;
         }
         if (this.mode === 'look') {
@@ -219,7 +273,7 @@ export class App {
   private key(e: KeyboardEvent): void {
     if (e.target instanceof HTMLInputElement || document.querySelector('dialog[open]')) return;
     const k = e.key.toLowerCase();
-    if ((e.ctrlKey || e.metaKey) && k === 'z') { e.preventDefault(); if (e.shiftKey) this.redo(); else this.undo(); } else if ((e.ctrlKey || e.metaKey) && k === 'y') { e.preventDefault(); this.redo(); } else if (k === 'escape') { if (this.draw.active) this.draw.cancel(); else this.setMode('look'); } else if (k === 'enter' && this.mode === 'road' && !(e.target instanceof HTMLButtonElement)) this.build();
+    if ((e.ctrlKey || e.metaKey) && k === 'z') { e.preventDefault(); if (e.shiftKey) this.redo(); else this.undo(); } else if ((e.ctrlKey || e.metaKey) && k === 'y') { e.preventDefault(); this.redo(); } else if (k === 'escape') { if (this.piece) { this.dropPiece(); this.ui.refresh(); } else if (this.draw.active) this.draw.cancel(); else this.setMode('look'); } else if (k === 'enter' && this.mode === 'road' && !(e.target instanceof HTMLButtonElement)) { if (this.piece) this.buildPiece(); else this.build(); }
     else if (e.target === document.body && k.startsWith('arrow')) this.view.rig.pan(k === 'arrowleft' ? 60 : k === 'arrowright' ? -60 : 0, k === 'arrowup' ? 60 : k === 'arrowdown' ? -60 : 0);
   }
 

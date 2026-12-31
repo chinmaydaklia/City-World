@@ -2,7 +2,7 @@
 
 A transport game: draw roads, bridges and tunnels across a living city. See [DESIGN.md](DESIGN.md) for the whole idea and [LANDMARKS.md](LANDMARKS.md) for the landmarks to come.
 
-**Now:** Stage 2, "Traffic feels right". Vehicles choose routes, queue and obey junctions. Tap a junction to give it signals or a roundabout, tap a vehicle to see its trip.
+**Now:** Stage 2, "Traffic feels right". Vehicles choose routes, queue and obey junctions. Tap a junction to give it signals or a roundabout, tap a vehicle to see its trip. Roads has ready-made junctions, from a T-junction to a cloverleaf. Tap a built road in Explore to change its type, direction, curve or height.
 
 ## Play
 - **Web app:** `docs/` is the ready-built site. In GitHub: Settings, Pages, Deploy from a branch, then choose the branch and `/docs`. Open the link in Chrome on Android and choose "Add to Home screen"; it then works offline.

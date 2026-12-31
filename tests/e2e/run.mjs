@@ -145,7 +145,7 @@ try {
     await touch('touchEnd', []);
     await settled();
     assert.ok(await ev(() => app.draw.plan && app.draw.plan.draft.curves.length >= 1 && app.draw.plan.length > 150));
-    await tap('Cancel'); await tap('Line and curve');
+    await tap('Cancel'); await tap('Line');
   });
   await step('reshape a built road in one undo step', async () => {
     await ev(() => { app.select([[...app.game.net.segs.values()].at(-1)]); app.reshape(app.selected[0]); });
@@ -173,7 +173,7 @@ try {
     if (shots) await page.screenshot({ path: `${shots}/9-edge.png` });
     await tap('Cancel');
   });
-  await trafficSteps({ page, ev, tap, look, step, shot, net, view, J, saved });
+  await trafficSteps({ page, drag, ev, tap, look, step, shot, net, view, J, saved });
   await step('export, new city, refuse a damaged file, import', async () => {
     const [d] = await Promise.all([page.waitForEvent('download'), ev(() => app.exportFile())]);
     const text = await readFile(await d.path(), 'utf8');

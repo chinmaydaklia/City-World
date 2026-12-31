@@ -74,6 +74,8 @@ export class Game {
     if (this.base?.net !== this.net || this.base.id !== replace) this.base = { net: this.net, id: replace, value: this.without(replace) };
     return this.base.value;
   }
+  /** Takes on a network worked out elsewhere, as one undo step. */
+  adopt(net: Network): void { this.apply(net); }
   build(plan: Plan, replace?: number): void { this.apply(commit(this.baseFor(replace), plan)); }
   demolish(ids: number[]): void { this.apply(demolish(this.net, ids)); }
   setBridge(id: number, bridge: BridgeStyle): void { this.apply(restyle(this.net, id, { bridge })); }

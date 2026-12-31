@@ -294,6 +294,25 @@ export function planRoute(net: Network, terrain: Terrain, draft: Draft): Plan {
   };
 }
 
+/** Changes roads to another type where they stand, or says why that cannot be done. */
+export function retype(net: Network, ids: readonly number[], type: RoadTypeId): { net: Network } | { why: string } {
+  const t = ROAD_TYPES[type], mine = new Set(ids), segs = new Map(net.segs);
+  for (const id of ids) {
+    const s = net.segs.get(id);
+    if (!s || s.type === type) continue;
+    const r = minRadius(s.c), path = pathOf(s);
+    if (r < t.minRadius) return { why: `This road curves at ${Math.round(r)} m. ${t.name} needs ${t.minRadius} m or wider.` };
+    for (const o of net.segs.values()) {
+      if (mine.has(o.id) || o.a === s.a || o.a === s.b || o.b === s.a || o.b === s.b) continue;
+      const B = pathOf(o), w = halfWidth(type) + halfWidth(o.type);
+      if (B.minX > path.maxX + w || B.maxX < path.minX - w || B.minZ > path.maxZ + w || B.maxZ < path.minZ - w) continue;
+      if (path.pts.some((p) => { const n = nearestOnPath(B, p); return n.d < w && Math.abs(pathAt(B, n.s).y - p.y) < CLEARANCE - 0.7; })) return { why: `No room for ${/^[aeiou]/i.test(t.name) ? 'an' : 'a'} ${t.name.toLowerCase()} here. Another road is too close.` };
+    }
+    segs.set(id, { ...s, type });
+  }
+  return { net: { ...net, segs } };
+}
+
 function resample(ys: readonly number[], f0: number, f1: number, len: number): number[] {
   const n = Math.max(2, Math.ceil(len / 6));
   return Array.from({ length: n + 1 }, (_, i) => sampleYs(ys, f0 + ((f1 - f0) * i) / n));

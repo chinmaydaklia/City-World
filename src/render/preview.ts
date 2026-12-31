@@ -49,20 +49,20 @@ export class Preview {
     m.geometry.setIndex(idx);
     m.visible = idx.length > 0;
   }
-  plan(p: Plan | null): void {
-    this.ribbon.visible = this.drops.visible = p !== null;
-    if (!p) return;
-    const all = p.issues.some((i) => i.level === 'block' && i.s0 === undefined);
-    const colour = (s: number) => {
+  plan(list: readonly Plan[], bad = false): void {
+    this.ribbon.visible = this.drops.visible = list.length > 0;
+    if (!list.length) return;
+    const colour = (p: Plan) => { const all = bad || p.issues.some((i) => i.level === 'block' && i.s0 === undefined); return (s: number) => {
       if (all) return BAD;
       const hit = p.issues.filter((i) => i.s0 !== undefined && s >= i.s0 && s <= i.s1!);
       return hit.some((i) => i.level === 'block') ? BAD : hit.length ? WARN : OK;
-    };
-    this.fill(this.ribbon, [{ pts: p.path.pts, w: halfWidth(p.draft.type), col: colour }]);
+    }; };
+    this.fill(this.ribbon, list.map((p) => ({ pts: p.path.pts, w: halfWidth(p.draft.type), col: colour(p) })));
     // Lines down to the ground make height readable.
     const v: number[] = [];
     let last = -99;
-    for (const q of p.path.pts) {
+    for (const p of list) for (const q of p.path.pts) {
+      if (q.s === 0) last = -99;
       const g = Math.max(0, this.terrain.heightAt(q.x, q.z));
       if (q.s - last < 18 || Math.abs(q.y - g) < 2) continue;
       last = q.s;
