@@ -1,11 +1,13 @@
 import { clamp } from './curve';
-import { pathAt, pathOf, segCrossings, type Network, type Path, type Segment } from './network';
+import { armsOf, pathAt, pathOf, segCrossings, type Network, type Path, type Segment } from './network';
+import { halfWidth } from './roadTypes';
 import type { Terrain } from './terrain';
 
 /** Lowest road surface over water. */
 export const WATER_CLEARANCE = 7;
 export const BRIDGE_AT = 3.2;
-export const TUNNEL_AT = 6;
+/** Depth below ground at which a road is properly buried: tunnel height plus earth above it. Anything shallower is an underpass. */
+export const TUNNEL_AT = 8;
 
 export interface Pin { s: number; y: number; slope?: number }
 
@@ -101,7 +103,7 @@ export interface Interval { kind: Structure; s0: number; s1: number }
 export function structureOf(path: Path, t: Terrain, forced: readonly { s: number; r: number }[] = [], keep: readonly number[] = []): Interval[] {
   const kinds = path.pts.map((p): Structure => {
     const h = t.heightAt(p.x, p.z);
-    if (h < 0.6 && p.y > 1) return 'bridge';
+    if (h < 0.6) return p.y > 1 ? 'bridge' : 'tunnel';
     if (forced.some((f) => Math.abs(f.s - p.s) <= f.r)) return 'bridge';
     if (p.y - h > BRIDGE_AT) return 'bridge';
     return h - p.y > TUNNEL_AT ? 'tunnel' : 'open';
@@ -119,7 +121,7 @@ export function structureOf(path: Path, t: Terrain, forced: readonly { s: number
   // A short, shallow tunnel is better as an open cutting.
   for (const r of runs) {
     if (r.kind !== 'tunnel' || r.s1 - r.s0 > 45 || r.s0 <= 0 || r.s1 >= path.length || keep.some((s) => s >= r.s0 && s <= r.s1)) continue;
-    if (path.pts.every((p) => p.s < r.s0 || p.s > r.s1 || t.heightAt(p.x, p.z) - p.y < 11)) r.kind = 'open';
+    if (path.pts.every((p) => p.s < r.s0 || p.s > r.s1 || t.heightAt(p.x, p.z) - p.y < 11 && t.heightAt(p.x, p.z) > 0.6)) r.kind = 'open';
   }
   runs = merge(runs);
   // Drop slivers: a few metres of open road between two bridges is still bridge.
@@ -157,9 +159,10 @@ export function structures(net: Network, t: Terrain): ReadonlyMap<number, Interv
         const [up, s, low, sl] = ya > yb ? [list[i]!, h.sA, list[j]!, h.sB] : [list[j]!, h.sB, list[i]!, h.sA];
         const q = pathAt(pathOf(low), sl);
         if (t.heightAt(q.x, q.z) - q.y > TUNNEL_AT) { keeps.set(low.id, [...(keeps.get(low.id) ?? []), sl]); continue; }
-        const r = 14 / Math.max(0.35, Math.sin((h.angle * Math.PI) / 180));
+        // Long enough to clear the lower road and its walls, however slanted the crossing is.
+        const an = (h.angle * Math.PI) / 180, r = (halfWidth(low.type) + 3 + halfWidth(up.type) * Math.abs(Math.cos(an))) / Math.max(0.35, Math.sin(an));
         const l = forced.get(up.id) ?? [];
-        l.push({ s, r: clamp(r, 14, 40) });
+        l.push({ s, r: clamp(r, 9, 60) });
         forced.set(up.id, l);
       }
     }
@@ -177,3 +180,46 @@ export function structures(net: Network, t: Terrain): ReadonlyMap<number, Interv
 
 export const kindAt = (iv: readonly Interval[], s: number): Structure =>
   (iv.find((i) => s <= i.s1) ?? iv[iv.length - 1])?.kind ?? 'open';
+
+export interface Span { s0: number; s1: number }
+const troughCache = new WeakMap<Network, ReadonlyMap<number, Span[]>>();
+
+/**
+ * Stretches where a road runs below ground level between retaining walls: underpasses and the way into tunnels.
+ * They stop short of junctions, which sit in an ordinary cutting.
+ */
+export function troughs(net: Network, st: ReadonlyMap<number, Interval[]>, t: Terrain): ReadonlyMap<number, Span[]> {
+  const done = troughCache.get(net);
+  if (done) return done;
+  const out = new Map<number, Span[]>();
+  const margin = (id: number) => {
+    const a = armsOf(net, id);
+    return a.length === 2 && a[0]!.seg.type === a[1]!.seg.type && a[0]!.dx * a[1]!.dx + a[0]!.dz * a[1]!.dz < -0.998 ? 0 : a.length === 1 ? 7 : 20;
+  };
+  for (const seg of net.segs.values()) {
+    const path = pathOf(seg), iv = st.get(seg.id)!, from = margin(seg.a), to = path.length - margin(seg.b), list: Span[] = [];
+    iv.forEach((i, k) => {
+      if (i.kind !== 'open') return;
+      let run: (Span & { deep: number }) | null = null;
+      const close = () => {
+        if (!run) return;
+                const portal = (run.s0 === i.s0 && iv[k - 1]?.kind === 'tunnel') || (run.s1 === i.s1 && iv[k + 1]?.kind === 'tunnel');
+        // A tunnel mouth close to a junction still gets as much wall as fits.
+        const near = portal ? 0.6 : 1, s0 = Math.max(from * near, run.s0), s1 = Math.min(path.length - (path.length - to) * near, run.s1);
+        if (s1 - s0 > (portal ? 1 : 4) && (run.deep > 3 || portal)) list.push({ s0, s1 });
+        run = null;
+      };
+      const pts = [pathAt(path, i.s0), ...path.pts.filter((p) => p.s > i.s0 && p.s < i.s1), pathAt(path, i.s1)];
+      for (const p of pts) {
+        const h = t.heightAt(p.x, p.z), d = h - p.y;
+        if (d < 0.9 || h < 0.6) { close(); continue; }
+        run ??= { s0: p.s, s1: p.s, deep: 0 };
+        run.s1 = p.s; run.deep = Math.max(run.deep, d);
+      }
+      close();
+    });
+    if (list.length) out.set(seg.id, list);
+  }
+  troughCache.set(net, out);
+  return out;
+}

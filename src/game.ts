@@ -1,6 +1,6 @@
 import { demolish, emptyNetwork, pathOf, restyle, type Network } from './sim/network';
 import { commit, planRoute, type Draft, type Plan } from './sim/plan';
-import { structures, type Interval } from './sim/profile';
+import { structures, troughs, type Interval, type Span } from './sim/profile';
 import { reserveNetwork, type Space } from './sim/space';
 import { Terrain } from './sim/terrain';
 import { displaced, starterNetwork, townBuildings, type Building } from './sim/town';
@@ -15,6 +15,8 @@ export class Game {
   buildings: Building[];
   private readonly history: History<Network>;
   structures!: ReadonlyMap<number, Interval[]>;
+  /** Walled cuttings, for underpasses and tunnel entrances. */
+  troughs!: ReadonlyMap<number, Span[]>;
   space!: Space;
   gone = new Set<number>();
   private readonly listeners: ((dirty: Box[]) => void)[] = [];
@@ -33,7 +35,8 @@ export class Game {
 
   private derive(): void {
     this.structures = structures(this.net, this.terrain);
-    this.space = reserveNetwork(this.net, this.structures);
+    this.troughs = troughs(this.net, this.structures, this.terrain);
+    this.space = reserveNetwork(this.net, this.structures, this.terrain);
     this.gone = displaced(this.buildings, this.space);
   }
   private changed(before: Network): void {

@@ -8,6 +8,9 @@ export const U = {
   uSkyTop: { value: new THREE.Color() },
   uSkyLow: { value: new THREE.Color() },
   uNight: { value: 0 },
+  /** Map of openings cut in the ground, and the square it covers: corner x, corner z, 1/size. */
+  uHole: { value: null as THREE.Texture | null },
+  uHoleArea: { value: new THREE.Vector3(0, 0, 0) },
   uNoise: { value: null as THREE.Texture | null },
 };
 
@@ -119,5 +122,10 @@ export class Env {
 export const GLSL = /* glsl */ `
 uniform sampler2D uNoise; uniform float uTime,uNight; uniform vec3 uSunDir,uSunCol,uSkyTop,uSkyLow;
 float hash1(vec2 p){ p=fract(p*vec2(123.34,456.21)); p+=dot(p,p+45.32); return fract(p.x*p.y); }
+`;
+/** Skips ground and water where a sunken road opens it up. */
+export const HOLE = /* glsl */ `
+uniform sampler2D uHole; uniform vec3 uHoleArea;
+void cutHole(vec2 p){ vec2 u=(p-uHoleArea.xy)*uHoleArea.z; if(uHoleArea.z>0.&&u.x>0.&&u.y>0.&&u.x<1.&&u.y<1.&&texture2D(uHole,vec2(u.x,1.-u.y)).r>.5) discard; }
 `;
 export function useShared(shader: { uniforms: Record<string, THREE.IUniform> }): void { Object.assign(shader.uniforms, U); }

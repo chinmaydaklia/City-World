@@ -1,7 +1,7 @@
 import * as THREE from 'three';
 
 /** Surface kinds, used by the road material for texture and shine. */
-export const K = { asphalt: 0, concrete: 1, paint: 2, grass: 3, metal: 4, paving: 5 } as const;
+export const K = { asphalt: 0, concrete: 1, paint: 2, grass: 3, metal: 4, paving: 5, wall: 6 } as const;
 export type Kind = (typeof K)[keyof typeof K];
 export interface V3 { x: number; y: number; z: number }
 

@@ -26,18 +26,22 @@ function roadMaterial(paint: boolean): THREE.Material {
         else if(vKind<1.5) diffuseColor.rgb*=.86+.22*texture2D(uNoise,vec2(q.x+q.y,vW.y*2.3)/19.).r;
         else if(vKind<2.5) diffuseColor.rgb*=.8+.25*b.b;
         else if(vKind<3.5) diffuseColor.rgb*=.7+.6*a.g;
+        else if(vKind>5.5){ float cs=vW.y/1.1, j=abs(fract(cs)-.5); diffuseColor.rgb*=(.8+.3*texture2D(uNoise,vec2(q.x+q.y,vW.y*.5)/13.).r)*(1.-.22*smoothstep(.45,.49,j)*(1.-smoothstep(.05,.3,fwidth(cs)))); }
         else if(vKind>4.5){ vec2 t=abs(fract(q/1.2)-.5); diffuseColor.rgb*=(.9+.16*a.r)*mix(1.,1.-.16*smoothstep(.44,.49,max(t.x,t.y)),1.-smoothstep(.05,.3,px)); }
       }`);
   };
   return m;
 }
 
-interface Chunk { key: string; solid: THREE.Mesh | null; marks: THREE.Mesh | null; ghost: THREE.Mesh | null; lamps: Lamp[] }
+interface Chunk { key: string; solid: THREE.Mesh | null; marks: THREE.Mesh | null; ghost: THREE.Mesh | null; holes: THREE.Mesh | null; lamps: Lamp[] }
 
 /** Road, bridge and tunnel meshes, rebuilt only where the network changed. */
 export class Roads {
   readonly group = new THREE.Group();
   readonly ghosts = new THREE.Group();
+  /** Drawn from above by Holes, never on screen. */
+  readonly holes = new THREE.Group();
+  private readonly holeMat = new THREE.MeshBasicMaterial({ color: 0xffffff, side: THREE.DoubleSide, toneMapped: false, fog: false });
   private readonly solidMat = roadMaterial(false);
   private readonly markMat = roadMaterial(true);
   private readonly ghostMat = new THREE.MeshBasicMaterial({ vertexColors: true, transparent: true, opacity: 0.4, depthTest: false, depthWrite: false, side: THREE.DoubleSide, fog: false });
@@ -73,7 +77,7 @@ export class Roads {
   }
 
   sync(): void {
-    const { net, structures, space, terrain } = this.game;
+    const { net, structures, troughs, space, terrain } = this.game;
     const joints = new Map<number, Junction>(), byChunk = new Map<string, string[]>(), seen = new Set<string>();
     for (const n of net.nodes.values()) joints.set(n.id, junctionOf(net, n));
     const put = (id: string, x: number, z: number, key: string, make: () => Part) => {
@@ -88,11 +92,12 @@ export class Roads {
       const iv = structures.get(seg.id)!, ja = joints.get(seg.a)!, jb = joints.get(seg.b)!, p = pathOf(seg);
       const trimA = ja.arms.find((a) => a.arm.seg === seg && a.arm.atA)!.trim, trimB = jb.arms.find((a) => a.arm.seg === seg && !a.arm.atA)!.trim;
       const busyA = ja.arms.length > 2, busyB = jb.arms.length > 2;
+      const sunk = troughs.get(seg.id) ?? [];
       let below = '';
-      if (iv.some((i) => i.kind === 'bridge')) for (const o of net.segs.values()) { if (o === seg) continue; const q = pathOf(o); if (q.minX < p.maxX + 20 && q.maxX > p.minX - 20 && q.minZ < p.maxZ + 20 && q.maxZ > p.minZ - 20) below += `${o.id},`; }
-      const key = `${seg.id}|${seg.bridge}|${trimA.toFixed(2)}|${trimB.toFixed(2)}|${busyA}${busyB}|${iv.map((i) => i.kind[0]! + i.s0.toFixed(1)).join()}|${below}`;
+      if (sunk.length || iv.some((i) => i.kind === 'bridge')) for (const o of net.segs.values()) { if (o === seg) continue; const q = pathOf(o); if (q.minX < p.maxX + 20 && q.maxX > p.minX - 20 && q.minZ < p.maxZ + 20 && q.maxZ > p.minZ - 20) below += `${o.id}${structures.get(o.id)!.map((i) => i.kind[0]! + i.s0.toFixed(1)).join('')},`; }
+      const key = `${seg.id}|${seg.bridge}|${trimA.toFixed(2)}|${trimB.toFixed(2)}|${busyA}${busyB}|${iv.map((i) => i.kind[0]! + i.s0.toFixed(1)).join()}|${below}|${sunk.map((r) => `${r.s0.toFixed(1)}-${r.s1.toFixed(1)}`).join()}`;
       const m = p.pts[p.pts.length >> 1]!;
-      put(`s${seg.id}`, m.x, m.z, key, () => segmentPart({ seg, iv, trimA, trimB, busyA, busyB, space, terrain }));
+      put(`s${seg.id}`, m.x, m.z, key, () => segmentPart({ seg, iv, sunk, trimA, trimB, busyA, busyB, space, terrain }));
     }
     for (const j of joints.values()) {
       const kind = (a: Junction['arms'][number]) => { const iv = structures.get(a.arm.seg.id)!; return kindAt(iv, a.arm.atA ? 0 : pathOf(a.arm.seg).length); };
@@ -107,8 +112,8 @@ export class Roads {
       if (ch?.key === key) continue;
       if (ch) this.drop(ch);
       const [ix, iz] = c.split(',').map(Number) as [number, number], ox = (ix + 0.5) * CHUNK, oz = (iz + 0.5) * CHUNK;
-      const solid = new Geo(), marks = new Geo(), ghost = new Geo(), lamps: Lamp[] = [];
-      for (const i of ids) { const p = this.parts.get(i)!.part; solid.append(p.solid); marks.append(p.marks); ghost.append(p.ghost); lamps.push(...p.lamps); }
+      const solid = new Geo(), marks = new Geo(), ghost = new Geo(), holes = new Geo(), lamps: Lamp[] = [];
+      for (const i of ids) { const p = this.parts.get(i)!.part; solid.append(p.solid); marks.append(p.marks); ghost.append(p.ghost); holes.append(p.holes); lamps.push(...p.lamps); }
       const mesh = (g: Geo, m: THREE.Material, group: THREE.Group) => {
         if (!g.idx.length) return null;
         const o = new THREE.Mesh(g.toBuffer(ox, oz), m);
@@ -116,7 +121,7 @@ export class Roads {
         group.add(o);
         return o;
       };
-      ch = { key, solid: mesh(solid, this.solidMat, this.group), marks: mesh(marks, this.markMat, this.group), ghost: mesh(ghost, this.ghostMat, this.ghosts), lamps };
+      ch = { key, solid: mesh(solid, this.solidMat, this.group), marks: mesh(marks, this.markMat, this.group), ghost: mesh(ghost, this.ghostMat, this.ghosts), holes: mesh(holes, this.holeMat, this.holes), lamps };
       if (ch.solid) ch.solid.castShadow = ch.solid.receiveShadow = true;
       if (ch.marks) ch.marks.receiveShadow = true;
       if (ch.ghost) ch.ghost.renderOrder = 6;
@@ -126,7 +131,7 @@ export class Roads {
     this.lamps();
   }
   private drop(c: Chunk): void {
-    for (const m of [c.solid, c.marks, c.ghost]) if (m) { m.removeFromParent(); m.geometry.dispose(); }
+    for (const m of [c.solid, c.marks, c.ghost, c.holes]) if (m) { m.removeFromParent(); m.geometry.dispose(); }
   }
   private lamps(): void {
     const m = new THREE.Matrix4(), q = new THREE.Quaternion(), up = new THREE.Vector3(0, 1, 0), v = new THREE.Vector3(), s = new THREE.Vector3(1, 1, 1), big = new THREE.Vector3(21, 1, 21);

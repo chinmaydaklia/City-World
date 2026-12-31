@@ -81,7 +81,7 @@ const FLOOR = 3.2;
 /** Places buildings beside the starter roads, facing them. */
 export function townBuildings(t: Terrain, starter: Network): Building[] {
   const r = rng(t.seed * 7919 + 13), out: Building[] = [], taken = new Space();
-  const roads = reserveNetwork(starter, structures(starter, t));
+  const roads = reserveNetwork(starter, structures(starter, t), t);
   let id = 1;
   const pick = (u: number): BuildingKind => {
     const v = r();

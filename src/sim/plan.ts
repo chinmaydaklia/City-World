@@ -184,7 +184,7 @@ export function planRoute(net: Network, terrain: Terrain, draft: Draft): Plan {
     if (w && prev && w.s1 === prev.s) { w.s1 = p.s; w.bed = Math.min(w.bed, h); } else wet.push({ s0: p.s, s1: p.s, bed: h });
   });
   if (wet.length) {
-    const deep = wet.flatMap((w) => [{ s: w.s0, y: w.bed - TUNNEL_AT - 1.5 }, { s: Math.max(w.s1, w.s0 + 1), y: w.bed - TUNNEL_AT - 1.5 }]);
+    const deep = wet.flatMap((w) => [{ s: w.s0, y: w.bed - TUNNEL_AT - 0.5 }, { s: Math.max(w.s1, w.s0 + 1), y: w.bed - TUNNEL_AT - 0.5 }]);
     inner = [...inner.filter((p) => wet.every((w) => p.s < w.s0 - 5 || p.s > w.s1 + 5)), ...deep].sort((a, b) => a.s - b.s);
     yAt = surface(inner);
   }
@@ -286,7 +286,7 @@ export function planRoute(net: Network, terrain: Terrain, draft: Draft): Plan {
   }
 
   const forced = xs.filter((x) => x.action === 'over').map((x) => ({ s: x.s, r: 20 }));
-  const structure = structureOf(path, terrain, forced, xs.filter((x) => x.action === 'under').map((x) => x.s));
+  const structure = structureOf(path, terrain, forced, xs.filter((x) => x.action === 'under' && terrain.heightAt(x.x, x.z) - yAt(x.s) > TUNNEL_AT).map((x) => x.s));
   const cost = structure.reduce((c, i) => c + (i.s1 - i.s0) * type.cost * COST_FACTOR[i.kind], 0);
   return {
     ok: !issues.some((i) => i.level === 'block'), draft, issues, path, length: s1 - s0, cost, minRadius: rad, maxSlope: steep,

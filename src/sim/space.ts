@@ -1,6 +1,7 @@
 import { pathOf, type Network } from './network';
 import { kindAt, type Interval } from './profile';
 import { halfWidth } from './roadTypes';
+import type { Terrain } from './terrain';
 
 /**
  * 3D space reservation: who occupies a patch of ground between two heights.
@@ -21,12 +22,12 @@ export class Space {
   }
 
   /** The first reservation meeting a cylinder, or undefined when the space is free. */
-  hit(x: number, z: number, r: number, y0: number, y1: number, ignore?: number): Reservation | undefined {
+  hit(x: number, z: number, r: number, y0: number, y1: number, ignore?: number, only?: (e: Reservation) => boolean): Reservation | undefined {
     const R = r + this.maxR;
     for (let ix = Math.floor((x - R) / CELL); ix <= Math.floor((x + R) / CELL); ix++) {
       for (let iz = Math.floor((z - R) / CELL); iz <= Math.floor((z + R) / CELL); iz++) {
         for (const e of this.grid.get(this.key(ix, iz)) ?? []) {
-          if (e.owner !== ignore && e.y1 > y0 && e.y0 < y1 && Math.hypot(e.x - x, e.z - z) < e.r + r) return e;
+          if (e.owner !== ignore && e.y1 > y0 && e.y0 < y1 && Math.hypot(e.x - x, e.z - z) < e.r + r && (!only || only(e))) return e;
         }
       }
     }
@@ -34,7 +35,7 @@ export class Space {
   }
 }
 
-export function reserveNetwork(net: Network, st: ReadonlyMap<number, Interval[]>): Space {
+export function reserveNetwork(net: Network, st: ReadonlyMap<number, Interval[]>, t: Terrain): Space {
   const space = new Space();
   for (const seg of net.segs.values()) {
     const p = pathOf(seg), w = halfWidth(seg.type), iv = st.get(seg.id)!;
@@ -42,10 +43,11 @@ export function reserveNetwork(net: Network, st: ReadonlyMap<number, Interval[]>
     for (const q of p.pts) {
       if (q.s - last < w * 0.7 && q.s < p.length) continue;
       last = q.s;
-      const k = kindAt(iv, q.s);
+      // A sunken road also takes the ground above it, plus room for its walls.
+      const k = kindAt(iv, q.s), h = k === 'open' ? t.heightAt(q.x, q.z) : 0, sunk = k === 'open' && h - q.y > 0.9;
       space.add({
-        owner: seg.id, x: q.x, z: q.z, r: w + 1,
-        y0: k === 'bridge' ? q.y - 2 : k === 'tunnel' ? q.y - 1.5 : q.y - 60, y1: k === 'tunnel' ? q.y + 6 : q.y + 5,
+        owner: seg.id, x: q.x, z: q.z, r: w + (sunk ? 2.5 : 1),
+        y0: k === 'bridge' ? q.y - 2 : k === 'tunnel' ? q.y - 1.5 : q.y - 60, y1: k === 'tunnel' ? q.y + 6 : Math.max(q.y, h) + 5,
       });
     }
   }

@@ -197,7 +197,7 @@ export class UI {
       stat(p.minRadius > 5000 ? 'Straight' : `${Math.round(p.minRadius)} m`, 'Tightest curve', has('radius') ? 'bad' : ''), stat(`${(p.maxSlope * 100).toFixed(1)}%`, 'Steepest', has('steep') ? 'warn' : '')));
     if (issue) rows.push(h('div', { class: `note ${issue.level === 'block' ? 'bad' : 'warn'}` }, issue.text));
     else if (a.lost) rows.push(h('div', { class: 'note' }, `Replaces ${a.lost} building${a.lost > 1 ? 's' : ''}. Undo brings ${a.lost > 1 ? 'them' : 'it'} back.`));
-    if (p.crossings.length || d.cross !== 'join') rows.push(this.choices<CrossMode>('Roads crossed', [['join', 'Join'], ['over', 'Fly over'], ['under', 'Tunnel']], d.cross, (c) => d.setCross(c)));
+    if (p.crossings.length || d.cross !== 'join') rows.push(this.choices<CrossMode>('Roads crossed', [['join', 'Join'], ['over', 'Fly over'], ['under', 'Go under']], d.cross, (c) => d.setCross(c)));
     const name = d.sel === 'm' ? 'Middle' : d.sel === 'a' ? 'Start' : 'End', cur = d.height();
     rows.push(h('div', { class: 'row' }, h('span', { class: 'label' }, name), h('div', { class: 'seg', role: 'group', 'aria-label': `${name} height` },
       ...([['Deep', -25], ['Tunnel', -10], ['Ground', 0], ['Flyover', 8], ['High', 16]] as const).map(([l, v]) => h('button', { 'aria-pressed': d.sel === 'm' && d.midAuto ? false : Math.abs(cur - v) < 0.05, 'aria-label': `${l}, ${v} metres`, click: () => d.setHeight(v) }, l)))));

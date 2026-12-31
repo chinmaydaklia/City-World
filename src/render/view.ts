@@ -3,6 +3,7 @@ import type { Box, Game } from '../game';
 import { Buildings } from './buildings';
 import { Rig, type Pose } from './camera';
 import { Env, type TimeOfDay } from './env';
+import { Holes } from './holes';
 import { Land } from './land';
 import { Preview } from './preview';
 import { Roads } from './roads';
@@ -30,6 +31,7 @@ export class View {
   fps = 60;
   showTunnels = false;
   private city: THREE.Group | null = null;
+  private readonly holes = new Holes();
   private lastShadow = '';
   private frames = 0;
 
@@ -51,12 +53,13 @@ export class View {
     this.land = new Land(game.terrain, game); this.roads = new Roads(game); this.buildings = new Buildings(game); this.trees = new Trees(game); this.preview = new Preview(game.terrain);
     this.city.add(this.land.group, this.roads.group, this.roads.ghosts, this.buildings.group, this.trees.group, this.preview.group);
     this.scene.add(this.city);
+    this.holes.set(this.roads.holes);
     this.rig.setTerrain(game.terrain);
     game.onChange((d) => { if (this.game === game) this.sync(d); });
     this.lastShadow = '';
   }
   private sync(dirty: Box[]): void {
-    this.land.setRoads(this.game, dirty); this.roads.sync(); this.buildings.sync(); this.trees.sync(dirty);
+    this.land.setRoads(this.game, dirty); this.roads.sync(); this.holes.refresh(); this.buildings.sync(); this.trees.sync(dirty);
     this.lastShadow = '';
   }
   setQuality(q: Quality): void {
@@ -117,6 +120,7 @@ export class View {
     if (s.shadow) this.shadows();
     // Resizing clears the canvas, so it has to happen before drawing.
     this.adapt(dt);
+    this.holes.update(this.renderer, this.rig.target.x, this.rig.target.z, this.rig.dist);
     this.renderer.render(this.scene, this.rig.cam);
   }
   private adapt(dt: number): void {

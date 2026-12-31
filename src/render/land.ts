@@ -1,18 +1,18 @@
 import * as THREE from 'three';
 import { clamp } from '../sim/curve';
 import { pathOf, type Network } from '../sim/network';
-import { kindAt, type Interval } from '../sim/profile';
+import { BRIDGE_AT, kindAt, type Interval, type Span } from '../sim/profile';
 import { halfWidth } from '../sim/roadTypes';
 import { urbanAt, woodAt } from '../sim/town';
 import type { Terrain } from '../sim/terrain';
 import type { Box } from '../game';
-import { GLSL, U, useShared } from './env';
+import { GLSL, HOLE, U, useShared } from './env';
 
 const ROOT = 24576, MIN = 192, CELLS = 28;
 /** Length of open cutting kept in front of and just inside a tunnel mouth. */
 export const PORTAL_CUT = 14;
 
-export interface RoadView { net: Network; structures: ReadonlyMap<number, Interval[]> }
+export interface RoadView { net: Network; structures: ReadonlyMap<number, Interval[]>; troughs: ReadonlyMap<number, Span[]>; terrain: Terrain }
 interface Tile { x: number; z: number; size: number; key: string; land: THREE.Mesh | null; water: THREE.Mesh | null; dirty: boolean; used: number; kids: Tile[] | null }
 
 /** Shapes the ground to roads: banks up to raised ones, cuts down to sunken ones. */
@@ -21,25 +21,32 @@ export function carve(h: Float32Array, road: Float32Array, n: number, x0: number
   for (const seg of view.net.segs.values()) {
     const p = pathOf(seg), half = halfWidth(seg.type), band = half + cell * 1.45, R = band + 18;
     if (p.minX > x1 + R || p.maxX < x0 - R || p.minZ > z1 + R || p.maxZ < z0 - R) continue;
-    const iv = view.structures.get(seg.id)!;
+    const iv = view.structures.get(seg.id)!, sunk = view.troughs.get(seg.id) ?? [];
     const best = new Map<number, [number, number]>();
     for (const q of p.pts) {
       let open = kindAt(iv, q.s) === 'open';
       if (!open && kindAt(iv, q.s) === 'tunnel') {
         const t = iv.find((i) => q.s <= i.s1)!;
-        open = (t.s0 > 0 && q.s - t.s0 < PORTAL_CUT) || (t.s1 < p.length && t.s1 - q.s < PORTAL_CUT);
+        // A mouth with a walled approach needs no cutting of its own.
+        open = !sunk.some((r) => Math.abs(r.s0 - t.s1) < 1 || Math.abs(r.s1 - t.s0) < 1) && ((t.s0 > 0 && q.s - t.s0 < PORTAL_CUT) || (t.s1 < p.length && t.s1 - q.s < PORTAL_CUT));
       }
-      if (!open) continue;
+      // A bridge at ground level, as over an underpass, still needs the land shaped to meet it.
+      if (kindAt(iv, q.s) === 'bridge') { const h = view.terrain.heightAt(q.x, q.z); open = h > 0.6 && Math.abs(q.y - h) < BRIDGE_AT; }
+      // Ground nearest to a tunnel or a walled stretch keeps its natural shape, so hills stay whole above them.
+      const walled = sunk.find((r) => q.s > r.s0 + 1 && q.s < r.s1 - 1), natural = (!open && kindAt(iv, q.s) === 'tunnel') || (walled && q.s > walled.s0 + 12 && q.s < walled.s1 - 12);
+      if ((walled || !open) && !natural) continue;
       const i0 = Math.max(0, Math.ceil((q.x - R - x0) / cell)), i1 = Math.min(n - 1, Math.floor((q.x + R - x0) / cell));
       const j0 = Math.max(0, Math.ceil((q.z - R - z0) / cell)), j1 = Math.min(n - 1, Math.floor((q.z + R - z0) / cell));
       for (let j = j0; j <= j1; j++) for (let i = i0; i <= i1; i++) {
         const d = Math.hypot(x0 + i * cell - q.x, z0 + j * cell - q.z);
         if (d > R) continue;
         const k = j * n + i, b = best.get(k);
-        if (!b) best.set(k, [d, q.y]); else if (d < b[0]) { b[0] = d; b[1] = q.y; }
+        const y = natural ? NaN : q.y;
+        if (!b) best.set(k, [d, y]); else if (d < b[0]) { b[0] = d; b[1] = y; }
       }
     }
     for (const [k, [d, y]] of best) {
+      if (Number.isNaN(y)) continue;
       const out = Math.max(0, d - band), base = y - 0.32;
       h[k] = clamp(h[k]!, base - out * 0.55, base + out * 0.8);
       if (out === 0) cap[k] = Math.min(cap[k]!, base);
@@ -55,9 +62,10 @@ function landMaterial(): THREE.Material {
     useShared(s);
     s.vertexShader = s.vertexShader.replace('#include <common>', '#include <common>\nattribute vec3 aux; varying vec3 vAux; varying vec3 vW; varying vec3 vN2;')
       .replace('#include <begin_vertex>', '#include <begin_vertex>\nvAux=aux; vW=(modelMatrix*vec4(position,1.)).xyz; vN2=normal;');
-    s.fragmentShader = s.fragmentShader.replace('#include <common>', `#include <common>\nvarying vec3 vAux; varying vec3 vW; varying vec3 vN2;${GLSL}
+    s.fragmentShader = s.fragmentShader.replace('#include <common>', `#include <common>\nvarying vec3 vAux; varying vec3 vW; varying vec3 vN2;${GLSL}${HOLE}
       vec3 crop(float h){ if(h<.22) return vec3(.17,.215,.075); if(h<.4) return vec3(.33,.285,.125); if(h<.6) return vec3(.12,.18,.06); if(h<.74) return vec3(.235,.18,.115); if(h<.88) return vec3(.155,.21,.075); return vec3(.27,.28,.115); }`)
       .replace('#include <color_fragment>', `
+      cutHole(vW.xz);
       vec4 n1=texture2D(uNoise,vW.xz/1900.), n2=texture2D(uNoise,vW.zx/310.), n3=texture2D(uNoise,vW.xz/37.);
       float px=length(fwidth(vW.xz));
       float near=1.-smoothstep(.25,1.6,px);
@@ -108,9 +116,10 @@ function waterMaterial(): THREE.ShaderMaterial {
     fragmentShader: `varying float vDepth; varying vec3 vW;
       #include <common>
       #include <fog_pars_fragment>
-      ${GLSL}
+      ${GLSL}${HOLE}
       vec2 rip(vec2 p,float s,vec2 v){ vec4 a=texture2D(uNoise,p/s+v*uTime); return a.rg+a.bb*.25; }
       void main(){
+        cutHole(vW.xz);
         vec3 V=normalize(cameraPosition-vW); float dist=length(cameraPosition-vW);
         vec2 g=rip(vW.xz,34.,vec2(.011,.006))+rip(vW.zx,21.,vec2(-.009,.012))-1.2+ (rip(vW.xz,190.,vec2(.0016,-.002))-.6)*.8;
         float amp=.17/(1.+dist*.0011);

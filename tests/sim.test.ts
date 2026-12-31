@@ -2,7 +2,7 @@ import { describe, expect, it } from 'vitest';
 import { Arc, bend, dist, evalC, fitFreehand, minRadius, straight, subCurve, tangentArc, tangentC, type Cubic, type P2 } from '../src/sim/curve';
 import { armsOf, demolish, emptyNetwork, pathOf, type Network } from '../src/sim/network';
 import { build, commit, planRoute, type Draft } from '../src/sim/plan';
-import { structures } from '../src/sim/profile';
+import { structures, troughs } from '../src/sim/profile';
 import { reserveNetwork } from '../src/sim/space';
 import { rng, Terrain } from '../src/sim/terrain';
 import { History } from '../src/sim/history';
@@ -127,10 +127,22 @@ describe('building', () => {
       expect(p.crossings.length).toBeGreaterThan(1);
     }
   });
-  it('passes under with a tunnel', () => {
+  it('passes under in a walled underpass, with the upper road on a bridge', () => {
     const p = planRoute(cross(), F, draft({ curves: line(-300, 60, 300, 90), cross: 'under' }));
     expect(p.ok).toBe(true);
-    expect(p.structure.some((i) => i.kind === 'tunnel')).toBe(true);
+    expect(p.structure.every((i) => i.kind === 'open')).toBe(true);
+    const n = commit(cross(), p), st = structures(n, F), id = [...n.segs.keys()].at(-1)!, dug = troughs(n, st, F).get(id)!;
+    expect(dug.length).toBe(1);
+    for (const x of p.crossings) expect(x.s > dug[0]!.s0 && x.s < dug[0]!.s1).toBe(true);
+    expect([...st].some(([k, iv]) => k !== id && iv.some((i) => i.kind === 'bridge'))).toBe(true);
+  });
+  it('uses a real tunnel only with earth above it, entered through a walled cutting', () => {
+    const n = build(emptyNetwork(), F, { curves: line(-500, 0, 500, 0), midH: -16 }), st = structures(n, F), id = [...n.segs.keys()][0]!;
+    const t = st.get(id)!.find((i) => i.kind === 'tunnel')!, dug = troughs(n, st, F).get(id)!;
+    expect(dug.length).toBe(2);
+    expect(dug[0]!.s1).toBeCloseTo(t.s0, 3);
+    expect(dug[1]!.s0).toBeCloseTo(t.s1, 3);
+    for (const p of pathOf([...n.segs.values()][0]!).pts) if (p.s > t.s0 + 2 && p.s < t.s1 - 2) expect((F as Terrain).heightAt(p.x, p.z) - p.y).toBeGreaterThan(7.2);
   });
   it('refuses a height gap that is neither a junction nor a bridge', () => {
     const one = build(emptyNetwork(), F, { curves: line(-200, 0, 200, 0) });
@@ -212,7 +224,7 @@ describe('building', () => {
   });
   it('reserves space by height as well as by area', () => {
     const n = commit(cross(), planRoute(cross(), F, draft({ curves: line(-300, -300, 300, 300), start: { h: 40 }, end: { h: 40 } })));
-    const s = reserveNetwork(n, structures(n, F));
+    const s = reserveNetwork(n, structures(n, F), F);
     expect(s.hit(150, 150, 5, 10, 30)).toBeUndefined();
     expect(s.hit(150, 150, 5, 10, 60)).toBeDefined();
     expect(s.hit(100, 0, 5, 10, 20)).toBeDefined();
