@@ -22,6 +22,10 @@ export class DrawTool {
   type: RoadTypeId = 'street';
   shape: Shape = 'line';
   snapping = true;
+  /** Join the roads it meets as a merging lane instead of a junction. */
+  merge = false;
+  /** Whether the planned road can merge at either end. */
+  canMerge = false;
   sel: HandleId = 'm';
   plan: Plan | null = null;
   guide: Guide | null = null;
@@ -209,6 +213,7 @@ export class DrawTool {
       const d: Draft = { type: this.type, bridge: s.bridge, curves: this.curves(), start: e(s.a), end: e(s.b), midH: s.midH, cross: s.cross };
       this.plan = this.game.plan(d, s.replace);
     }
+    this.canMerge = !!this.plan && this.game.canMerge(this.plan, s?.replace);
     this.changed();
   }
 
@@ -262,7 +267,7 @@ export class DrawTool {
     if (!this.plan?.ok) return false;
     const plan = this.plan, rep = this.st?.replace;
     this.cancel();
-    this.game.build(plan, rep);
+    this.game.build(plan, rep, this.merge);
     return true;
   }
   cancel(): void { this.st = null; this.edge = false; this.plan = null; this.guide = this.ring = null; this.stroke = []; this.changed(); }

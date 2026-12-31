@@ -32,6 +32,8 @@ export class View {
   /** Lowered automatically when frames take too long. */
   private scale = 1;
   private slow = 0; private fast = 0;
+  /** Seconds of smooth running needed before sharpening again. Doubles when that proves too much. */
+  private patience = 12; private since = 99;
   fps = 60;
   showTunnels = false;
   private city: THREE.Group | null = null;
@@ -138,15 +140,19 @@ export class View {
     this.adapt(dt);
     this.holes.update(this.renderer, this.rig.target.x, this.rig.target.z, this.rig.dist);
     this.renderer.render(this.scene, this.rig.cam);
+    // Prepares the far away look early, so that zooming out does not pause the first time.
+    if (this.frames === 40) this.renderer.compile(this.scene, this.rig.cam);
   }
   private adapt(dt: number): void {
     if (dt <= 0 || dt > 0.5) return;
     this.fps += (1 / dt - this.fps) * 0.05;
     if (this.land.busy || this.trees.busy || this.buildings.busy) return;
-    this.slow = this.fps < 29 ? this.slow + dt : 0;
+    // First give up a little sharpness to stay smooth, and more only when it is really slow.
+    this.since += dt;
+    this.slow = this.fps < (this.scale > 0.75 ? 50 : 29) ? this.slow + dt : 0;
     this.fast = this.fps > 52 ? this.fast + dt : 0;
-    if (this.slow > 2.5 && this.scale > 0.55) { this.scale = Math.max(0.55, this.scale - 0.15); this.slow = 0; this.resize(); }
-    else if (this.fast > 12 && this.scale < 1) { this.scale = Math.min(1, this.scale + 0.1); this.fast = 0; this.resize(); }
+    if (this.slow > 2.5 && this.scale > 0.55) { if (this.since < 15) this.patience = Math.min(200, this.patience * 2); this.scale = Math.max(0.55, this.scale - 0.12); this.slow = 0; this.resize(); }
+    else if (this.fast > this.patience && this.scale < 1) { this.scale = Math.min(1, this.scale + 0.12); this.fast = 0; this.since = 0; this.resize(); }
   }
   /** Runs frames until all nearby land and trees are ready. For tests and first load. */
   settle(max = 400): void { for (let i = 0; i < max && (i < 3 || this.land.busy || this.trees.busy || this.buildings.busy); i++) this.frame(0.016, false); this.lastShadow = ''; this.frame(0.016); }

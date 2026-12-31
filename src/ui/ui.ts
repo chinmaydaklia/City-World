@@ -1,9 +1,9 @@
 import type { App } from '../app';
-import { halfWidth, ROAD_TYPES, type BridgeStyle, type RoadType, type RoadTypeId } from '../sim/roadTypes';
+import { halfWidth, kindOf, ROAD_TYPES, widths, type BridgeStyle, type RoadType, type RoadTypeId } from '../sim/roadTypes';
 import { pathOf, roadOf } from '../sim/network';
 import { COST_FACTOR } from '../sim/roadTypes';
 import type { HandleId } from '../tools/draw';
-import { canTurn, armName, armViews, controlOf, fitRing, greenOf, MAX_GREEN, MIN_GREEN, phasesOf, type Control, type ControlKind } from '../sim/junction';
+import { canTurn, armName, armViews, controlOf, fitRing, greenOf, MAX_GREEN, mergeFit, merges, MIN_GREEN, phasesOf, type Control, type ControlKind } from '../sim/junction';
 import { lightFor } from '../sim/lanes';
 import { TOWN, VILLAGES, type Building } from '../sim/town';
 import { VEHICLES, type Level, type Vehicle } from '../sim/traffic';
@@ -46,6 +46,7 @@ export const money = (n: number) => rupee.format(n);
 const metres = (n: number) => (n >= 1000 ? `${(n / 1000).toFixed(2)} km` : `${Math.round(n)} m`);
 const signed = (n: number) => `${n > 0.05 ? '+' : n < -0.05 ? '−' : ''}${Math.abs(n) >= 100 ? Math.abs(n).toFixed(0) : Math.abs(n).toFixed(1).replace(/\.0$/, '')} m`;
 
+const KINDS = Object.values(ROAD_TYPES).filter((t) => t.id === t.kind);
 /** Small picture of a road seen from above. */
 function cut(t: RoadType): HTMLElement {
   const s = 2.1, w = halfWidth(t.id) * s * 1.3, c = (t.carriage / 2) * s * 1.3, W = 72, H = 30, y = H / 2;
@@ -205,7 +206,7 @@ export class UI {
     this.flowBtn.setAttribute('aria-pressed', String(a.overlay));
     const jn = a.junction === null ? null : a.game.net.nodes.get(a.junction);
     const issue = p?.issues.find((i) => i.level === 'block') ?? p?.issues[0];
-    const key = JSON.stringify([a.mode, d.type, d.shape, d.snapping, d.active, d.sel, d.cross, d.bridge, d.midAuto, d.isBent, d.canBend, a.shelf, a.piece && [a.piece.spec.id, a.piece.why, a.piece.on, a.piece.roads.length, Math.round(a.piece.cost / 1e5)], p && [p.length.toFixed(0), p.cost.toFixed(0), p.minRadius.toFixed(0), p.maxSlope.toFixed(3), issue?.text, p.crossings.length, p.structure.some((i) => i.kind === 'bridge'), a.lost], sel.map((s) => s.id + s.bridge + s.type), jn && [jn.id, jn.ctl, this.fromArm, this.turnsOpen, a.arms(jn.id)?.arms.map((q) => q.arm.seg.id)], a.watched?.id, a.following, a.overlay, a.level]);
+    const key = JSON.stringify([a.mode, d.type, d.shape, d.snapping, d.merge, d.canMerge, d.active, d.sel, d.cross, d.bridge, d.midAuto, d.isBent, d.canBend, a.shelf, a.piece && [a.piece.spec.id, a.piece.why, a.piece.on, a.piece.roads.length, Math.round(a.piece.cost / 1e5)], p && [p.length.toFixed(0), p.cost.toFixed(0), p.minRadius.toFixed(0), p.maxSlope.toFixed(3), issue?.text, p.crossings.length, p.structure.some((i) => i.kind === 'bridge'), a.lost], sel.map((s) => s.id + s.bridge + s.type), jn && [jn.id, jn.ctl, this.fromArm, this.turnsOpen, a.arms(jn.id)?.arms.map((q) => q.arm.seg.id)], a.watched?.id, a.following, a.overlay, a.level]);
     if (key === this.key) return;
     this.key = key;
     this.panel.hidden = false;
@@ -221,11 +222,18 @@ export class UI {
   }
   private typeRows(): HTMLElement[] {
     const a = this.app, d = a.draw;
-    const types = h('div', { class: 'types', role: 'group', 'aria-label': 'Road type' }, ...Object.values(ROAD_TYPES).map((t) => h('button', { 'aria-pressed': t.id === d.type, 'aria-label': `${t.name}. ${t.hint}`, click: () => { d.setType(t.id as RoadTypeId); a.ui.refresh(); } }, cut(t), t.name)));
+    const types = h('div', { class: 'types', role: 'group', 'aria-label': 'Road type' }, ...KINDS.map((t) => h('button', { 'aria-pressed': t.id === kindOf(d.type), 'aria-label': `${t.name}. ${t.hint}`, click: () => { if (t.id !== kindOf(d.type)) d.setType(t.id); a.ui.refresh(); } }, cut(t), t.name)));
     const keep = this.panel.querySelector('.types')?.scrollLeft ?? 0;
     requestAnimationFrame(() => { types.scrollLeft = keep; });
-    return [types, this.styleRow(),
+    const more = this.laneRow([d.type], (id) => { d.setType(id); a.ui.refresh(); });
+    return [types, ...(more ? [more] : []), this.styleRow(),
       h('div', { class: 'note' }, d.active ? 'Now tap or drag to where the road should end.' : `${ROAD_TYPES[d.type].hint}. Drag on the map to draw.`)];
+  }
+  /** Number of lanes, for roads that come in several widths. */
+  private laneRow(now: readonly RoadTypeId[], f: (id: RoadTypeId) => void): HTMLElement | null {
+    const all = widths(now[0]!);
+    if (all.length < 2 || now.some((t) => kindOf(t) !== kindOf(now[0]!))) return null;
+    return h('div', { class: 'row' }, h('span', { class: 'label' }, 'Lanes'), h('div', { class: 'seg', role: 'group', 'aria-label': 'Lanes' }, ...all.map((t) => h('button', { 'aria-pressed': now.every((x) => x === t.id), 'aria-label': `${t.lanes} lanes`, click: () => f(t.id) }, String(t.lanes)))));
   }
   private styleRow(): HTMLElement {
     const a = this.app, d = a.draw, way = (on: boolean, text: string, f: () => void) => h('button', { 'aria-pressed': on, click: () => { f(); this.refresh(); } }, text);
@@ -253,6 +261,7 @@ export class UI {
     if (issue) rows.push(h('div', { class: `note ${issue.level === 'block' ? 'bad' : 'warn'}` }, issue.text));
     else if (a.lost) rows.push(h('div', { class: 'note' }, `Replaces ${a.lost} building${a.lost > 1 ? 's' : ''}. Undo brings ${a.lost > 1 ? 'them' : 'it'} back.`));
     if (p.crossings.length || d.cross !== 'join') rows.push(this.choices<CrossMode>('Roads crossed', [['join', 'Join'], ['over', 'Fly over'], ['under', 'Go under']], d.cross, (c) => d.setCross(c)));
+    if (d.canMerge) rows.push(this.choices<string>('Joins as', [['cross', 'Junction'], ['merge', 'Merging lane']], d.merge ? 'merge' : 'cross', (v) => { d.merge = v === 'merge'; this.refresh(); }));
     const name = d.sel === 'm' ? 'Middle' : d.sel === 'a' ? 'Start' : 'End', cur = d.height();
     rows.push(h('div', { class: 'row' }, h('span', { class: 'label' }, name), h('div', { class: 'seg', role: 'group', 'aria-label': `${name} height` },
       ...([['Deep', -25], ['Tunnel', -10], ['Ground', 0], ['Flyover', 8], ['High', 16]] as const).map(([l, v]) => h('button', { 'aria-pressed': d.sel === 'm' && d.midAuto ? false : Math.abs(cur - v) < 0.05, 'aria-label': `${l}, ${v} metres`, click: () => d.setHeight(v) }, l)))));
@@ -267,10 +276,12 @@ export class UI {
     const cost = s.reduce((n, x) => n + (a.game.structures.get(x.id) ?? []).reduce((c, i) => c + (i.s1 - i.s0) * ROAD_TYPES[x.type].cost * COST_FACTOR[i.kind], 0), 0);
     const rows: HTMLElement[] = [h('div', { class: 'row' }, h('h2', {}, one ? ROAD_TYPES[one.type].name : `${s.length} roads`), h('span', { class: 'note' }, `${metres(len)}${one ? `, ${ROAD_TYPES[one.type].speed} km/h` : ''}`))];
     if (a.mode === 'look' && s.length) {
-      const oneWay = s.every((x) => ROAD_TYPES[x.type].oneWay), types = h('div', { class: 'types small', role: 'group', 'aria-label': 'Change to' }, ...Object.values(ROAD_TYPES).map((t) => h('button', { 'aria-pressed': s.every((x) => x.type === t.id), 'aria-label': `Change to ${t.name}`, click: () => a.retype(t.id) }, cut(t), t.name)));
+      const oneWay = s.every((x) => ROAD_TYPES[x.type].oneWay), types = h('div', { class: 'types small', role: 'group', 'aria-label': 'Change to' }, ...KINDS.map((t) => h('button', { 'aria-pressed': s.every((x) => kindOf(x.type) === t.id), 'aria-label': `Change to ${t.name}`, click: () => { if (!s.every((x) => kindOf(x.type) === t.id)) a.retype(t.id); } }, cut(t), t.name)));
       const keep = this.panel.querySelector('.types')?.scrollLeft ?? 0;
       requestAnimationFrame(() => { types.scrollLeft = keep; });
       rows.push(types);
+      const more = this.laneRow(s.map((x) => x.type), (id) => a.retype(id));
+      if (more) rows.push(more);
       const extra = [roadOf(a.game.net, s[0]!.id).length > s.length ? h('button', { class: 'chip', click: () => a.wholeRoad() }, 'Pick whole road') : null, oneWay ? h('button', { class: 'chip', click: () => a.reverse() }, 'Flip direction') : null];
       if (extra.some(Boolean)) rows.push(h('div', { class: 'row' }, ...extra));
       if (one && a.game.structures.get(one.id)?.some((i) => i.kind === 'bridge')) rows.push(this.choices<BridgeStyle>('Bridge', [['auto', 'Auto'], ['beam', 'Beam'], ['arch', 'Arch'], ['cable', 'Cable']], one.bridge, (b) => a.restyle(one.id, b)));
@@ -310,13 +321,17 @@ export class UI {
   private junctionRows(id: number): HTMLElement[] {
     const a = this.app, j = a.arms(id)!, ctl: Control = j.node.ctl ?? { kind: 'auto' }, real = controlOf(j), rows: HTMLElement[] = [], name = (seg: number) => armName(j.arms.findIndex((v) => v.arm.seg.id === seg));
     const words = { none: 'No control', giveway: 'Side roads give way', signals: 'Traffic signals', roundabout: 'Roundabout' } as const;
-    rows.push(h('div', { class: 'row' }, h('h2', {}, 'Junction'), h('span', { class: 'note' }, words[real])));
+    rows.push(h('div', { class: 'row' }, h('h2', {}, 'Junction'), h('span', { class: 'note' }, merges(j) ? 'Merging lanes' : words[real])));
     const set = (c: Partial<Control>) => a.control({ ...ctl, ...c });
     const kind = (k: ControlKind) => {
       if (k === 'roundabout') { const f = fitRing(a.game.net, j.node, armViews(a.game.net, id)); if ('why' in f) { this.toast(f.why, 4500); return; } }
+      if (k === 'merge' && !mergeFit(armViews(a.game.net, id))) { this.toast('One road has to run straight on here, with at most one other road on each side.', 4500); return; }
       set({ kind: k });
     };
-    rows.push(this.choices<ControlKind>('Control', [['auto', 'Auto'], ['giveway', 'Give way'], ['signals', 'Signals'], ['roundabout', 'Circle']], ctl.kind, kind));
+    rows.push(this.choices<ControlKind>('Control', [['auto', 'Auto'], ['giveway', 'Give way'], ['signals', 'Signals'], ['roundabout', 'Circle'], ['merge', 'Merge']], ctl.kind, kind));
+    rows.push(h('div', { class: 'note' }, merges(j) ? 'No crossing. Side roads join and leave the nearest lane, slowing only to find a gap.' : {
+      none: 'The road simply carries on.', giveway: 'No lights. The smaller road waits for a gap; the bigger one does not stop.',
+      signals: 'Each side gets a turn. Set how long it stays green.', roundabout: 'Everyone goes round, giving way to vehicles already on the circle.' }[real]));
     if (real === 'signals') {
       const phases = phasesOf(j), dots: HTMLElement[] = [];
       phases.forEach((p, i) => {

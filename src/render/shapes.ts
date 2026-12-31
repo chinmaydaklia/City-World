@@ -51,6 +51,9 @@ export function grow(q: Poly, e: number): Poly {
 export class Mesh {
   private pos: number[] = []; private nor: number[] = []; private col: number[] = []; private uv: number[] = []; private data: number[] = []; private idx: number[] = [];
   private bx = 0; private by = 0; private bz = 0; private co = 1; private si = 0; private seed = 0;
+  /** `rough` leaves out ledges, roof clutter and fine curves, for buildings seen from far away. */
+  constructor(private readonly rough = false) {}
+  private plain(q: Poly): Poly { return this.rough && q.soft && q.p.length >= 12 ? { ...q, p: q.p.filter((_, i) => i % 2 === 0) } : q; }
   get empty(): boolean { return this.idx.length === 0; }
   /** Later shapes are placed relative to this point, with +z facing the street. */
   at(x: number, y: number, z: number, rot: number, seed: number): void { this.bx = x; this.by = y; this.bz = z; this.co = Math.cos(rot); this.si = Math.sin(rot); this.seed = Math.floor(seed * 255); }
@@ -64,6 +67,7 @@ export class Mesh {
   }
   /** Walls between two outlines with the same number of points, which may lean, taper or twist. */
   loft(a: Poly, b: Poly, y0: number, y1: number | ((x: number, z: number) => number), hex: number, face: Face, floor0 = 0): void {
+    a = this.plain(a); b = this.plain(b);
     const n = a.p.length, bay = BAY[face] ?? 1, top = typeof y1 === 'number' ? () => y1 : y1;
     const len = a.p.map((p, i) => { const q = a.p[(i + 1) % n]!; return Math.hypot(q[0] - p[0], q[1] - p[1]); });
     const norm = a.p.map((p, i) => { const q = a.p[(i + 1) % n]!; return [(q[1] - p[1]) / (len[i]! || 1), -(q[0] - p[0]) / (len[i]! || 1)] as const; });
@@ -85,6 +89,8 @@ export class Mesh {
   }
   /** Level (or sloping) surface filling an outline. */
   cap(q: Poly, y: number | ((x: number, z: number) => number), hex: number, face: Face = F.slab, down = false): void {
+    if (this.rough && down) return;
+    q = this.plain(q);
     const top = typeof y === 'number' ? () => y : y, base = this.pos.length / 3;
     for (const [x, z] of q.p) this.v(x, top(x, z), z, 0, down ? -1 : 1, 0, x, z, hex, face);
     for (const t of THREE.ShapeUtils.triangulateShape(q.p.map(([x, z]) => new THREE.Vector2(x, z)), [])) {
@@ -96,12 +102,14 @@ export class Mesh {
   prism(q: Poly, y0: number, y1: number, hex: number, face: Face, roof = 0xa8a49b, floor0 = 0): void { this.loft(q, q, y0, y1, hex, face, floor0); this.cap(q, y1, roof); }
   /** Thin ledge running round an outline: floor slabs, cornices, parapets. */
   band(q: Poly, y0: number, y1: number, out: number, hex: number, inner = 0, under = true): void {
+    if (this.rough) return;
     const o = grow(q, out), i = grow(q, inner);
     this.loft(o, o, y0, y1, hex, F.plain);
     this.ring(i, o, y1, hex, false);
     if (under) this.ring(i, o, y0, hex, true);
   }
   parapet(q: Poly, y: number, h: number, hex: number): void {
+    if (this.rough) return;
     const i = grow(q, -0.25);
     this.loft(q, q, y, y + h, hex, F.plain);
     this.ring(i, q, y + h, hex, false);
@@ -112,8 +120,8 @@ export class Mesh {
     for (let k = 0; k < n; k++) { const a = i.p[k]!, b = o.p[k]!; this.v(a[0], y, a[1], 0, ny, 0, a[0], a[1], hex, F.plain); this.v(b[0], y, b[1], 0, ny, 0, b[0], b[1], hex, F.plain); }
     for (let k = 0; k < n; k++) { const a = base + k * 2, b = base + ((k + 1) % n) * 2; if (down) this.idx.push(a, a + 1, b + 1, a, b + 1, b); else this.idx.push(a, b + 1, a + 1, a, b, b + 1); }
   }
-  box(x: number, z: number, y0: number, y1: number, w: number, d: number, hex: number, face: Face = F.plain, roof = hex): void { this.prism(rect(w, d, x, z), y0, y1, hex, face, roof); }
-  drum(x: number, z: number, y0: number, y1: number, r: number, hex: number, r1 = r): void { const a = ellipse(r * 2, r * 2, 10, x, z), b = ellipse(r1 * 2, r1 * 2, 10, x, z); this.loft(a, b, y0, y1, hex, F.plain); this.cap(b, y1, hex, F.plain); }
+  box(x: number, z: number, y0: number, y1: number, w: number, d: number, hex: number, face: Face = F.plain, roof = hex): void { if (!this.rough || Math.max(w, d) > 5) this.prism(rect(w, d, x, z), y0, y1, hex, face, roof); }
+  drum(x: number, z: number, y0: number, y1: number, r: number, hex: number, r1 = r): void { if (this.rough && r < 1.5) return; const a = ellipse(r * 2, r * 2, 10, x, z), b = ellipse(r1 * 2, r1 * 2, 10, x, z); this.loft(a, b, y0, y1, hex, F.plain); this.cap(b, y1, hex, F.plain); }
   /** Any flat shape, corners in order round the edge, lit from the side it faces. */
   sheet(pts: [number, number, number][], hex: number, face: Face, up = true): void {
     const [a, b, c] = pts as [[number, number, number], [number, number, number], [number, number, number]];
@@ -133,6 +141,7 @@ export class Mesh {
       const tri = s > 0 ? [P(a, 0, b), P(a, 0, -b), P(t, h, 0)] : [P(-a, 0, -b), P(-a, 0, b), P(-t, h, 0)];
       this.sheet(tri, hip > 0.1 ? hex : wall, hip > 0.1 ? F.tile : F.plain, hip > 0.1);
     }
+    if (this.rough) return;
     this.cap(rect(w, d, x, z), y - 0.02, 0x8d8578, F.plain, true);
     this.loft(rect(w, d, x, z), rect(w, d, x, z), y - 0.18, y + 0.02, 0xd8d2c4, F.plain);
   }

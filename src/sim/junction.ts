@@ -1,7 +1,7 @@
 import { armsOf, nearestOnPath, pathAt, pathOf, type Arm, type NetNode, type Network } from './network';
-import { halfWidth, ROAD_TYPES, type RoadTypeId } from './roadTypes';
+import { AVENUE_LANE, halfWidth, HIGHWAY_LANE, kindOf, ROAD_TYPES, type RoadKind, type RoadTypeId } from './roadTypes';
 
-export type ControlKind = 'auto' | 'giveway' | 'signals' | 'roundabout';
+export type ControlKind = 'auto' | 'giveway' | 'signals' | 'roundabout' | 'merge';
 /** Chosen by the player for one junction. Kept on the node, so undo and saving cover it. */
 export interface Control {
   readonly kind: ControlKind;
@@ -16,23 +16,24 @@ export const GREEN = 20, MIN_GREEN = 5, MAX_GREEN = 120;
 
 export interface ArmView { arm: Arm; ang: number; trim: number; c: number; w: number }
 export interface Ring { /** Middle of the circulating lane. */ r: number; inner: number; outer: number; /** Surface height at an angle. */ y: (ang: number) => number }
-/** A highway that carries on past side roads instead of being cut by them. */
+/** A road that carries on in one piece: a highway past side roads, or a wide road where its lanes change. */
 export interface Through { a: ArmView; b: ArmView; sides: ArmView[] }
 export interface Junction { node: NetNode; arms: ArmView[]; plain: boolean; ring: Ring | null; through?: Through | null }
 
-const RANK: Record<RoadTypeId, number> = { highway: 5, avenue: 4, street: 3, oneway: 3, ramp: 2, lane: 1 };
+const RANK: Record<RoadKind, number> = { highway: 5, avenue: 4, street: 3, oneway: 3, ramp: 2, lane: 1 };
 export const RING_HALF = 3.2;
 /** How far beyond the ring each road stops, leaving room for a gentle curve in and out. */
 const FLARE = 4.5;
 
 /** Offset from the centre line of the lane nearest the kerb, and of all lanes, in the direction of travel. Left is negative. */
 export function laneOffsets(id: RoadTypeId): number[] {
-  switch (id) {
+  const out = (inner: number, step: number) => Array.from({ length: ROAD_TYPES[id].lanes / 2 }, (_, i) => -inner - i * step).reverse();
+  switch (kindOf(id)) {
     case 'lane': return [-1.4];
     case 'street': return [-1.875];
     case 'oneway': return [-1.75, 1.75];
-    case 'avenue': return [-6.4, -2.95];
-    case 'highway': return [-7.8, -3.6];
+    case 'avenue': return out(2.95, AVENUE_LANE);
+    case 'highway': return out(3.6, HIGHWAY_LANE);
     case 'ramp': return [0];
   }
 }
@@ -96,6 +97,14 @@ function work(net: Network, node: NetNode): Junction {
       return { node, arms, plain: false, ring: { r: f.r, inner: f.r - RING_HALF, outer, y } };
     }
   }
+  if (arms.length === 2) {
+    const [a, b] = arms as [ArmView, ArmView], A = ROAD_TYPES[a.arm.seg.type], B = ROAD_TYPES[b.arm.seg.type];
+    if (A.median && A.kind === B.kind && a.arm.dx * b.arm.dx + a.arm.dz * b.arm.dz < -0.9) {
+      // Lanes are added or lost gradually.
+      for (const v of arms) v.trim = Math.min(2 + Math.abs(A.lanes - B.lanes) * 5, pathOf(v.arm.seg).length * 0.42);
+      return { node, arms, plain: false, ring: null, through: { a, b, sides: [] } };
+    }
+  }
   arms.forEach((a, i) => {
     const b = arms[(i + 1) % arms.length]!, th = turnGap(a.ang, b.ang);
     const round = arms.length === 2 ? 2 : Math.min(7, 2.5 + (a.c + b.c) * 0.22);
@@ -120,23 +129,47 @@ function work(net: Network, node: NetNode): Junction {
   return j;
 }
 
-function throughOf(j: Junction): Through | null {
-  const big = j.arms.filter((a) => a.arm.seg.type === 'highway'), [a, b] = big;
-  if (big.length !== 2 || !a || !b || j.arms.length > 4 || a.arm.dx * b.arm.dx + a.arm.dz * b.arm.dz > -0.9 || controlOf(j) !== 'giveway') return null;
-  // One side road at most on each side.
-  const sides = j.arms.filter((s) => s !== a && s !== b), i = j.arms.indexOf(a), k = j.arms.indexOf(b), n = j.arms.length;
-  if (sides.length === 2 && (k - i + n) % n !== 2) return null;
+/** Splits a junction into a road that runs straight on and the roads that join its sides, at most one on each. */
+function alongside(arms: ArmView[], a: ArmView, b: ArmView): Through | null {
+  const sides = arms.filter((s) => s !== a && s !== b), n = arms.length;
+  if (n > 4 || (sides.length === 2 && (arms.indexOf(b) - arms.indexOf(a) + n) % n !== 2)) return null;
   return { a, b, sides };
 }
-/** Ramps only reach the near side of a highway: its barrier does not open for them. */
+/** Fits side roads as lanes that merge into a road running straight on, or null where nothing runs straight on. */
+export function mergeFit(arms: ArmView[]): Through | null {
+  if (arms.length < 3) return null;
+  let best = -Infinity, out: Through | null = null;
+  for (const a of arms) for (const b of arms) {
+    const dot = a.arm.dx * b.arm.dx + a.arm.dz * b.arm.dz, v = rank(a) * 2 - dot;
+    if (a.arm.seg.id >= b.arm.seg.id || kindOf(a.arm.seg.type) !== kindOf(b.arm.seg.type) || dot > -0.9 || v <= best) continue;
+    // Two one-way roads that both leave, or both arrive, are not one road.
+    if (ROAD_TYPES[a.arm.seg.type].oneWay && a.arm.atA === b.arm.atA) continue;
+    const t = alongside(arms, a, b);
+    if (t) { best = v; out = t; }
+  }
+  return out;
+}
+/** True where side roads merge in without a crossing. */
+export const merges = (j: Junction): boolean => !!j.through && j.node.ctl?.kind === 'merge' && j.through.sides.length > 0;
+
+function throughOf(j: Junction): Through | null {
+  if (j.node.ctl?.kind === 'merge') { const t = mergeFit(j.arms); if (t) return t; }
+  const big = j.arms.filter((a) => kindOf(a.arm.seg.type) === 'highway'), [a, b] = big;
+  if (big.length !== 2 || !a || !b || j.arms.length > 4 || a.arm.dx * b.arm.dx + a.arm.dz * b.arm.dz > -0.9 || controlOf(j) !== 'giveway') return null;
+  return alongside(j.arms, a, b);
+}
+/** Ramps, and lanes that merge, only reach the near side of the road they join. */
 export function canTurn(j: Junction, from: ArmView, to: ArmView): boolean {
   const ramp = (a: ArmView) => a.arm.seg.type === 'ramp';
-  if (!j.through || from === to || !(ramp(from) || ramp(to))) return true;
+  if (!j.through || from === to) return true;
+  const side = j.through.sides.includes(from) || j.through.sides.includes(to);
+  if (!(ramp(from) || ramp(to)) && !(merges(j) && side)) return true;
   if (j.through.sides.includes(from) && j.through.sides.includes(to)) return false;
+  if (merges(j) && ROAD_TYPES[j.through.a.arm.seg.type].oneWay) return true;
   return -from.arm.dx * to.arm.dz + from.arm.dz * to.arm.dx < 0;
 }
 
-const rank = (a: ArmView) => RANK[a.arm.seg.type];
+const rank = (a: ArmView) => RANK[kindOf(a.arm.seg.type)];
 /** The two arms that form the main road: the most important, then the straightest. */
 export function mainPair(arms: readonly ArmView[]): [ArmView, ArmView] | null {
   let best = -Infinity, out: [ArmView, ArmView] | null = null;

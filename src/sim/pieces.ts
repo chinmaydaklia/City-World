@@ -2,7 +2,7 @@ import type { Cubic, P2 } from './curve';
 import { junctionOf, fitRing, type Control } from './junction';
 import { armsOf, nearestOnPath, pathAt, pathOf, setControl, type Network } from './network';
 import { commit, planRoute, type CrossMode, type EndSnap, type Plan } from './plan';
-import type { RoadTypeId } from './roadTypes';
+import { kindOf, type RoadTypeId } from './roadTypes';
 import type { Terrain } from './terrain';
 
 /** A road in a piece's own frame: x along its axis, z to the right. */
@@ -67,7 +67,7 @@ const nodeAt = (net: Network, p: P2, r: number) => { let best = r, out: number |
 function segAt(net: Network, p: P2, r: number, only?: RoadTypeId): { id: number; s: number; d: number } | null {
   let out: { id: number; s: number; d: number } | null = null;
   for (const s of net.segs.values()) {
-    if (only && s.type !== only) continue;
+    if (only && kindOf(s.type) !== only) continue;
     const q = pathOf(s);
     if (p.x < q.minX - r || p.x > q.maxX + r || p.z < q.minZ - r || p.z > q.maxZ + r) continue;
     const n = nearestOnPath(q, p);

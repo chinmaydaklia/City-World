@@ -5,7 +5,7 @@ import { design } from './architect';
 import { GLSL, useShared } from './env';
 import { Mesh } from './shapes';
 
-const CHUNK = 260;
+const CHUNK = 260, ROUGH = 1900;
 
 function facade(): THREE.Material {
   const m = new THREE.MeshLambertMaterial({ vertexColors: true });
@@ -76,7 +76,7 @@ function facade(): THREE.Material {
   return m;
 }
 
-interface Chunk { list: Building[]; x: number; z: number; key: string; far: THREE.Mesh | null; near: THREE.Mesh | null }
+interface Chunk { list: Building[]; x: number; z: number; key: string; far: THREE.Mesh | null; near: THREE.Mesh | null; /** Simplest version, for a town seen from high up. */ rough: THREE.Mesh | null }
 
 /** Scenery buildings. Every chunk has a light version, and a detailed one made only when the eye is close. */
 export class Buildings {
@@ -90,7 +90,7 @@ export class Buildings {
     for (const b of game.buildings) {
       const ix = Math.floor(b.x / CHUNK), iz = Math.floor(b.z / CHUNK), k = `${ix},${iz}`;
       let c = this.chunks.get(k);
-      if (!c) this.chunks.set(k, (c = { list: [], x: (ix + 0.5) * CHUNK, z: (iz + 0.5) * CHUNK, key: '?', far: null, near: null }));
+      if (!c) this.chunks.set(k, (c = { list: [], x: (ix + 0.5) * CHUNK, z: (iz + 0.5) * CHUNK, key: '?', far: null, near: null, rough: null }));
       c.list.push(b);
     }
     this.sync();
@@ -110,8 +110,8 @@ export class Buildings {
     this.group.add(o);
     return o;
   }
-  private make(c: Chunk, detailed: boolean): THREE.Mesh | null {
-    const m = new Mesh();
+  private make(c: Chunk, detailed: boolean, rough = false): THREE.Mesh | null {
+    const m = new Mesh(rough);
     for (const b of c.list) if (!this.game.gone.has(b.id)) design(b, this.ground(b), m, detailed ? m : null);
     return this.put(c, m);
   }
@@ -123,7 +123,7 @@ export class Buildings {
       c.key = key;
       if (this.job?.c === c) this.job = null;
       const near = c.near !== null;
-      this.drop(c.far); c.near = this.drop(c.near);
+      this.drop(c.far); c.near = this.drop(c.near); c.rough = this.drop(c.rough);
       c.far = this.make(c, false);
       if (near) { c.near = this.make(c, true); if (c.far) c.far.visible = c.near === null; }
     }
@@ -133,16 +133,20 @@ export class Buildings {
   /** Swaps in detail within `reach` metres, nearest first, spending about `ms` per frame on it. */
   update(eye: THREE.Vector3, reach: number, ms: number): void {
     let next: Chunk | null = null, best = Infinity;
+    const end = performance.now() + ms;
     for (const c of this.chunks.values()) {
       if (!c.far) continue;
       const d = Math.hypot(Math.max(0, Math.abs(eye.x - c.x) - CHUNK / 2), Math.max(0, eye.y - c.far.geometry.boundingSphere!.center.y), Math.max(0, Math.abs(eye.z - c.z) - CHUNK / 2));
       if (c.near && d > reach * 1.25) c.near = this.drop(c.near);
       if (!c.near && d < reach && d < best) { best = d; next = c; }
-      c.far.visible = !c.near;
+      if (d > ROUGH && !c.rough && performance.now() < end) c.rough = this.make(c, false, true);
+      const rough = c.rough !== null && d > ROUGH;
+      if (c.rough) c.rough.visible = rough;
+      c.far.visible = !c.near && !rough;
     }
     this.busy = next !== null;
     if (!next) { this.job = null; return; }
-    const j = (this.job ??= { c: next, m: new Mesh(), i: 0 }), end = performance.now() + ms;
+    const j = (this.job ??= { c: next, m: new Mesh(), i: 0 });
     while (j.i < j.c.list.length && performance.now() < end) { const b = j.c.list[j.i++]!; if (!this.game.gone.has(b.id)) design(b, this.ground(b), j.m, j.m); }
     if (j.i < j.c.list.length) return;
     j.c.near = this.put(j.c, j.m);

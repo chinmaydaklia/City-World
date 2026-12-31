@@ -1,7 +1,7 @@
-import type { ArmView, Junction, Through } from '../sim/junction';
+import { laneOffsets, merges, type ArmView, type Junction, type Through } from '../sim/junction';
 import { pathAt, pathOf, type Path, type PathPoint, type Segment } from '../sim/network';
 import { kindAt, type Interval, type Span } from '../sim/profile';
-import { halfWidth, ROAD_TYPES, type RoadType } from '../sim/roadTypes';
+import { halfWidth, ROAD_TYPES, type RoadType, type RoadTypeId } from '../sim/roadTypes';
 import type { Space } from '../sim/space';
 import type { Terrain } from '../sim/terrain';
 import { Geo, K, type Kind, type V3 } from './geo';
@@ -38,19 +38,23 @@ function slices(path: Path, s0: number, s1: number): PathPoint[] {
 }
 
 /** Sweeps a cross-section along a road. Sections run clockwise so that faces point outwards. */
-function sweep(g: Geo, sl: PathPoint[], strips: Strip[], dim?: (i: number) => number): void {
-  for (const [o0, h0, o1, h1, col, kind] of strips) {
+function sweep(g: Geo, sl: PathPoint[], strips: Strip[], dim?: (i: number) => number, into?: { strips: Strip[]; at: (s: number) => number }): void {
+  strips.forEach(([o0, h0, o1, h1, col, kind], n) => {
+    const z = into?.strips[n] ?? [o0, h0, o1, h1];
     const l = Math.hypot(o1 - o0, h1 - h0) || 1, no = -(h1 - h0) / l, nh = (o1 - o0) / l, base = g.count;
     sl.forEach((p, i) => {
-      const a = at(p, o0, h0), b = at(p, o1, h1), nx = -p.tz * no, nz = p.tx * no, k = dim ? dim(i) : 1;
+      const f = into ? into.at(p.s) : 0, a = at(p, o0 + (z[0] - o0) * f, h0 + (z[1] - h0) * f), b = at(p, o1 + (z[2] - o1) * f, h1 + (z[3] - h1) * f), nx = -p.tz * no, nz = p.tx * no, k = dim ? dim(i) : 1;
       g.v(a.x, a.y, a.z, nx, nh, nz, col, kind, k); g.v(b.x, b.y, b.z, nx, nh, nz, col, kind, k);
     });
     for (let i = 0; i < sl.length - 1; i++) { const a = base + i * 2; g.tri(a, a + 1, a + 2); g.tri(a + 1, a + 3, a + 2); }
-  }
+  });
 }
 
+/** Lines between lanes that go the same way, measured from the middle of the road. */
+const dividers = (id: RoadTypeId): number[] => { const o = laneOffsets(id); return o.slice(1).map((v, i) => -(v + o[i]!) / 2).reverse(); };
+
 function section(t: RoadType, bridge: boolean, walled = false): Strip[] {
-  const c = t.carriage / 2, w = c + t.footpath, col = t.id === 'highway' || t.id === 'ramp' ? C.highway : t.id === 'lane' ? C.lane : C.asphalt;
+  const c = t.carriage / 2, w = c + t.footpath, col = t.barrier ? C.highway : t.id === 'lane' ? C.lane : C.asphalt;
   const top = t.footpath ? KERB : 0, out: Strip[] = [];
   if (bridge) {
     const e = w + PARAPET, low = Math.max(1.5, Math.min(2.3, w * 0.2));
@@ -153,13 +157,12 @@ function marks(g: Geo, path: Path, s0: number, s1: number, m0: number, m1: numbe
   if (t.barrier) {
     const edge = c - 1.1;
     line(g, path, s0, s1, -edge, 0.18); line(g, path, s0, s1, edge, 0.18);
-    if (t.id === 'highway') {
+    if (t.median) {
       line(g, path, s0, s1, -1.5, 0.18, 0, 0, C.yellow); line(g, path, s0, s1, 1.5, 0.18, 0, 0, C.yellow);
-      line(g, path, s0, s1, -(edge + 1.5) / 2, 0.16, 4, 8); line(g, path, s0, s1, (edge + 1.5) / 2, 0.16, 4, 8);
+      for (const o of dividers(t.id)) for (const k of [-o, o]) line(g, path, s0, s1, k, 0.16, 4, 8);
     }
-  } else if (t.id === 'avenue') {
-    const mid = (c + t.median / 2) / 2;
-    line(g, path, m0, m1, -mid, 0.14, 3, 6); line(g, path, m0, m1, mid, 0.14, 3, 6);
+  } else if (t.median) {
+    for (const o of dividers(t.id)) for (const k of [-o, o]) line(g, path, m0, m1, k, 0.14, 3, 6);
     line(g, path, s0, s1, -c + 0.35, 0.12); line(g, path, s0, s1, c - 0.35, 0.12);
   } else line(g, path, m0, m1, 0, 0.14, t.oneWay ? 3 : 4, t.oneWay ? 6 : 4);
   if (t.oneWay) for (let s = s0 + 22; s < s1 - 10; s += 60) for (const o of t.lanes === 1 ? [0] : [-c / 2, c / 2]) {
@@ -477,9 +480,10 @@ function roundabout(out: Part, j: Junction, up: boolean, terrain: Terrain): void
   if (up) { const t = terrain.heightAt(node.x, node.z); if (node.y - t > 4) g.cylinder(node.x, node.z, t - 4, node.y - 1.4, 2.4, 2, C.pier, K.concrete); }
 }
 
-/** A highway carried through a junction in one piece, with each side road flaring into it. */
+/** A wide road carried through a junction in one piece, with each side road flaring into it. Its width may change on the way. */
 function throughRoad(out: Part, j: Junction, th: Through, curves: Map<ArmView, { before: V3[]; after: V3[] }>, up: boolean): void {
-  const t = ROAD_TYPES[th.a.arm.seg.type], c = t.carriage / 2, w = halfWidth(t.id), g = out.solid, m = out.marks, len = th.a.trim + th.b.trim, n = Math.max(6, Math.ceil(len / 3)), { arms } = j;
+  const t = ROAD_TYPES[th.a.arm.seg.type], t2 = ROAD_TYPES[th.b.arm.seg.type], g = out.solid, m = out.marks, len = th.a.trim + th.b.trim, n = Math.max(6, Math.ceil(len / 3)), { arms } = j;
+  const ease = (s: number) => { const u = Math.min(1, Math.max(0, s / len)); return u * u * (3 - 2 * u); }, wide = (s: number, p: number, q: number) => p + (q - p) * ease(s), cAt = (s: number) => wide(s, t.carriage / 2, t2.carriage / 2);
   // Points from the mouth of a, through the junction, to the mouth of b.
   const sl = Array.from({ length: n + 1 }, (_, i): PathPoint => {
     const s = (len * i) / n - th.a.trim, v = s < 0 ? th.a : th.b, p = pathOf(v.arm.seg), d = Math.abs(s), q = pathAt(p, v.arm.atA ? d : p.length - d), k = (s < 0) === v.arm.atA ? -1 : 1;
@@ -488,36 +492,36 @@ function throughRoad(out: Part, j: Junction, th: Through, curves: Map<ArmView, {
   // Leaving along a, its right-hand neighbour lies on the left of someone driving from a to b.
   const next = arms[(arms.indexOf(th.a) + 1) % arms.length]!, left = th.sides.find((s) => s === next), right = th.sides.find((s) => s !== next);
   const has = (o: number) => (o < 0 ? left : right);
-  sweep(g, sl, section(t, up).filter(([o0, h0, o1, h1]) => {
-    if (up && h0 <= -1.5 && h1 <= -1.5) return false;
-    return !(Math.max(Math.abs(o0), Math.abs(o1)) > c - 0.3 && o0 * o1 > 0 && has(o0));
-  }));
+  const c = t.carriage / 2, keep = section(t, up).map(([o0, h0, o1, h1]) => !(up && h0 <= -1.5 && h1 <= -1.5) && !(Math.max(Math.abs(o0), Math.abs(o1)) > c - 0.3 && o0 * o1 > 0 && has(o0)));
+  sweep(g, sl, section(t, up).filter((_, i) => keep[i]), undefined, { strips: section(t2, up).filter((_, i) => keep[i]), at: ease });
   // The barrier opens only for side roads that may cross it.
-  const open = th.sides.filter((s) => s.arm.seg.type !== 'ramp'), gap = open.length ? Math.max(...open.map((s) => s.c)) + 5 : 0;
+  const open = merges(j) ? [] : th.sides.filter((s) => s.arm.seg.type !== 'ramp'), gap = open.length ? Math.max(...open.map((s) => s.c)) + 5 : 0;
   const cut = (g0: Geo, strips: Strip[], keep: (s: number) => boolean) => { let run: PathPoint[] = []; for (const p of [...sl, null]) if (p && keep(p.s)) run.push(p); else { if (run.length > 1) sweep(g0, run, strips); run = []; } };
   const clear = (s: number) => Math.abs(s - th.a.trim) >= gap;
   cut(g, median(t), clear);
-  const edge = c - 1.1, paint = (o: number, wd: number, col = C.white): Strip[] => [[o - wd / 2, 0.03, o + wd / 2, 0.03, col, K.paint]];
-  for (const o of [-1.5, 1.5]) cut(m, paint(o, 0.18, C.yellow), clear);
+  const margin = t.barrier ? 1.1 : 0.35, edgeAt = (s: number) => cAt(s) - margin, paint = (o: number, wd: number, col = C.white): Strip[] => [[o - wd / 2, 0.03, o + wd / 2, 0.03, col, K.paint]];
+  if (t.barrier) for (const o of [-1.5, 1.5]) cut(m, paint(o, 0.18, C.yellow), clear);
   const point = (s: number): PathPoint => { const u = Math.min(n - 1e-6, Math.max(0, (s / len) * n)), i = Math.floor(u), f = u - i, a = sl[i]!, b = sl[i + 1]!, mix = (p: number, q: number) => p + (q - p) * f; return { s, x: mix(a.x, b.x), y: mix(a.y, b.y), z: mix(a.z, b.z), tx: mix(a.tx, b.tx), tz: mix(a.tz, b.tz) }; };
-  const dashes = (o: number, wd: number, dash: number, step: number) => { const k = Math.max(1, Math.round(len / step)), l = len / k; for (let i = 0; i < k; i++) { const s = (i + 0.5) * l - dash / 2; sweep(m, [point(s), point(s + dash)], paint(o, wd)); } };
+  const dashes = (o: (s: number) => number, wd: number, dash: number, step: number) => { const k = Math.max(1, Math.round(len / step)), l = len / k; for (let i = 0; i < k; i++) { const s = (i + 0.5) * l - dash / 2; sweep(m, [point(s), point(s + dash)], paint(o(s), wd), undefined, { strips: paint(o(s + dash), wd), at: (q) => (q - s) / dash }); } };
+  const inner = dividers((t.lanes < t2.lanes ? t : t2).id);
+  if (!t.median && t.id !== 'lane') dashes(() => 0, 0.14, t.oneWay ? 3 : 4, t.oneWay ? 9 : 8);
   for (const o of [-1, 1]) {
-    dashes((o * (edge + 1.5)) / 2, 0.16, 4, 12);
-    if (has(o)) dashes(o * edge, 0.18, 1.6, 3.4); else sweep(m, sl, paint(o * edge, 0.18));
-    if (!has(o) && !up) for (let s = 2; s < len; s += 4) { const p = point(s), q = at(p, o * (w - 0.25), 0); g.box(q.x, q.z, q.y - 0.2, q.y + 0.72, p.tx, p.tz, 0.12, 0.12, C.post, K.metal); }
+    if (t.median) for (const d of inner) dashes(() => o * d, 0.16, t.barrier ? 4 : 3, t.barrier ? 12 : 9);
+    if (has(o)) dashes((s) => o * edgeAt(s), 0.18, 1.6, 3.4); else if (t.median) sweep(m, sl, paint(o * edgeAt(0), t.barrier ? 0.18 : 0.12), undefined, { strips: paint(o * edgeAt(len), t.barrier ? 0.18 : 0.12), at: ease });
+    if (t.barrier && !has(o) && !up) for (let s = 2; s < len; s += 4) { const p = point(s), q = at(p, o * (cAt(s) - 0.25), 0); g.box(q.x, q.z, q.y - 0.2, q.y + 0.72, p.tx, p.tz, 0.12, 0.12, C.post, K.metal); }
   }
   for (const s of th.sides) {
-    const { before, after } = curves.get(s)!, isLeft = s === left, K0 = before.length - 1, o = isLeft ? -c : c;
+    const { before, after } = curves.get(s)!, isLeft = s === left, K0 = before.length - 1;
     const row = (k: number): V3[] => {
       // `before` runs from the highway to the side road, `after` runs back.
       const P = before[k]!, Q = after[K0 - k]!, P0 = before[0]!, Q0 = after[K0]!, f = (1 - k / K0) ** 2;
       return Array.from({ length: n + 1 }, (_, i) => {
-        const u = i / n, e = at(sl[isLeft ? i : n - i]!, o, 0), mix = (p: number, q: number, p0: number, q0: number, e0: number) => p + (q - p) * u + (e0 - p0 - (q0 - p0) * u) * f;
+        const u = i / n, at0 = sl[isLeft ? i : n - i]!, e = at(at0, isLeft ? -cAt(at0.s) : cAt(at0.s), 0), mix = (p: number, q: number, p0: number, q0: number, e0: number) => p + (q - p) * u + (e0 - p0 - (q0 - p0) * u) * f;
         return { x: mix(P.x, Q.x, P0.x, Q0.x, e.x), y: mix(P.y, Q.y, P0.y, Q0.y, e.y), z: mix(P.z, Q.z, P0.z, Q0.z, e.z) };
       });
     };
     const base = g.count;
-    for (let k = 0; k <= K0; k++) for (const p of row(k)) g.v(p.x, p.y, p.z, 0, 1, 0, C.highway, K.asphalt);
+    for (let k = 0; k <= K0; k++) for (const p of row(k)) g.v(p.x, p.y, p.z, 0, 1, 0, t.barrier ? C.highway : t.id === 'lane' ? C.lane : C.asphalt, K.asphalt);
     for (let k = 0; k < K0; k++) for (let i = 0; i < n; i++) { const p = base + k * (n + 1) + i, q = p + n + 1; g.tri(p, p + 1, q); g.tri(p + 1, q + 1, q); }
     if (s.arm.seg.type !== 'ramp') continue;
     // Edge lines and guard rails follow the curve into the ramp.

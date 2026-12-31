@@ -1,3 +1,4 @@
+import { armViews, mergeFit } from './junction';
 import { Arc, minRadius, pinEnds, subCurve, type Cubic, type P2 } from './curve';
 import {
   armsOf, buildPath, crossings, nearestOnPath, pathAt, pathOf, sampleYs,
@@ -377,6 +378,18 @@ export function commit(net: Network, plan: Plan): Network {
     });
   }
   return { nodes, segs, nextId: next };
+}
+
+/** Junctions at the ends of a road just built where it can merge into a road instead of meeting it. */
+export function mergeable(net: Network, plan: Plan, built: Network): number[] {
+  const out: number[] = [];
+  for (const t of [plan.from, plan.to]) {
+    if (!t) continue;
+    const p = 'node' in t ? net.nodes.get(t.node)! : pathAt(pathOf(net.segs.get(t.seg)!), t.s);
+    const n = 'node' in t ? built.nodes.get(t.node) : [...built.nodes.values()].find((q) => !net.nodes.has(q.id) && Math.hypot(q.x - p.x, q.z - p.z) < 0.05);
+    if (n && mergeFit(armViews(built, n.id))) out.push(n.id);
+  }
+  return out;
 }
 
 /** Convenience used by the starter map and tests. */

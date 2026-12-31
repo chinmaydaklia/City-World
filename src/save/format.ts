@@ -40,7 +40,7 @@ export class SaveError extends Error {}
 const num = (v: unknown): v is number => typeof v === 'number' && Number.isFinite(v);
 const pt = (v: unknown): boolean => typeof v === 'object' && v !== null && num((v as P2).x) && num((v as P2).z);
 
-const control = (c: Control | undefined): boolean => c === undefined || (typeof c === 'object' && c !== null && ['auto', 'giveway', 'signals', 'roundabout'].includes(c.kind)
+const control = (c: Control | undefined): boolean => c === undefined || (typeof c === 'object' && c !== null && ['auto', 'giveway', 'signals', 'roundabout', 'merge'].includes(c.kind)
   && (c.green === undefined || (Array.isArray(c.green) && c.green.length < 12 && c.green.every((g) => num(g) && g >= MIN_GREEN && g <= MAX_GREEN)))
   && (c.split === undefined || typeof c.split === 'boolean') && (c.ban === undefined || (Array.isArray(c.ban) && c.ban.every((b) => typeof b === 'string'))));
 

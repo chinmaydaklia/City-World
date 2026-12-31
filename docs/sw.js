@@ -1,5 +1,5 @@
-const NAME = 'city-world-b0fe6808f7f6';
-const FILES = ["./","./assets/index-ryLf0po5.js","./assets/index-sw5-n3WQ.css","./icon-192.png","./icon-512.png","./index.html","./manifest.webmanifest"];
+const NAME = 'city-world-0f42397e55f6';
+const FILES = ["./","./assets/index-BBc2TCze.js","./assets/index-sw5-n3WQ.css","./icon-192.png","./icon-512.png","./index.html","./manifest.webmanifest"];
 self.addEventListener('install', (e) => e.waitUntil(caches.open(NAME).then((c) => c.addAll(FILES.map((f) => new Request(f, { cache: 'reload' })))).then(() => self.skipWaiting())));
 self.addEventListener('activate', (e) => e.waitUntil(caches.keys().then((k) => Promise.all(k.filter((n) => n.startsWith('city-world-') && n !== NAME).map((n) => caches.delete(n)))).then(() => self.clients.claim())));
 self.addEventListener('fetch', (e) => {

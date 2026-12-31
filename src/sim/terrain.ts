@@ -47,11 +47,18 @@ export class Terrain {
   riverZ(x: number): number {
     return 420 + 330 * Math.sin(x / 830 + 0.6) + 130 * Math.sin(x / 370 + 2.1);
   }
+  /** True when the river may cross this square. */
+  riverIn(x: number, z: number, size: number): boolean {
+    if (x - size / 2 > 2600) return false;
+    for (let i = 0; i <= 16; i++) if (Math.abs(this.riverZ(clamp(x + (i / 16 - 0.5) * size, -9000, 2600)) - z) < size / 2 + size / 16 + 100) return true;
+    return false;
+  }
   coastX(z: number): number {
     return 2050 + 210 * Math.sin(z / 900 + 1.2) + 260 * (noise(z / 420, 3.7, this.seed + 5) - 0.5);
   }
 
-  heightAt(x: number, z: number): number {
+  /** `wide` keeps the river at least that far across from middle to bank, for coarse far away land. */
+  heightAt(x: number, z: number, wide = 0): number {
     const s = this.seed;
     const plain = 7.5 + 5 * fbm(x / 620, z / 620, s, 2);
     // Hills rise to the west and north, mountains beyond the city edge.
@@ -67,7 +74,7 @@ export class Terrain {
     const rx = clamp(x, -9000, 2600);
     const slope = (330 / 830) * Math.cos(rx / 830 + 0.6) + (130 / 370) * Math.cos(rx / 370 + 2.1);
     const dr = Math.abs(z - this.riverZ(rx)) / Math.sqrt(1 + slope * slope);
-    const w = lerp(38, 95, smoothstep(-2500, 2200, x));
+    const w = Math.max(wide, lerp(38, 95, smoothstep(-2500, 2200, x)));
     if (dr < w + 420) {
       const bed = -5.5, valley = Math.min(h, 6.5 + 0.0009 * dr * dr);
       h = lerp(valley, h, smoothstep(w + 120, w + 420, dr));

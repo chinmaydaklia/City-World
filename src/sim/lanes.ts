@@ -1,4 +1,4 @@
-import { banned, canTurn, controlOf, junctionOf, laneOffsets, mainPair, phasesOf, ringReach, type ArmView, type Junction } from './junction';
+import { banned, canTurn, controlOf, junctionOf, laneOffsets, mainPair, merges, phasesOf, ringReach, type ArmView, type Junction } from './junction';
 import { pathAt, pathOf, type Network, type Segment } from './network';
 import { ROAD_TYPES } from './roadTypes';
 import type { Vehicle } from './traffic';
@@ -198,9 +198,12 @@ function zonesOf(t: Turn, c: Turn): Zone[] {
 
 const cross2 = (ax: number, az: number, bx: number, bz: number) => ax * bz - az * bx;
 
+/** Lanes are counted from the kerb, but wide roads line up along their middle: extra lanes come and go at the kerb. */
+const straightOn = (i: number, from: number, to: number) => (from > 1 && to > 1 ? Math.max(0, i + to - from) : Math.min(i, to - 1));
+
 /** Who may go where from each lane. Kerb lane for left, inner lane for right, any lane straight on. */
 function buildTurns(at: Cross, into: Map<ArmView, Link>, out: Map<ArmView, Link>): void {
-  const { j } = at, main = j.ring || j.arms.length < 3 ? null : mainPair(j.arms);
+  const { j } = at, main = j.ring || j.arms.length < 3 ? null : j.through ? [j.through.a, j.through.b] : mainPair(j.arms);
   let id = 0;
   for (const [A, inL] of into) {
     const from = A.arm.seg.id;
@@ -210,14 +213,14 @@ function buildTurns(at: Cross, into: Map<ArmView, Link>, out: Map<ArmView, Link>
     // Negative is a turn to the left.
     const list = exits.map(([B, link]) => ({ B, link, bend: B === A ? Math.PI * 0.99 : Math.atan2(cross2(hx, hz, B.arm.dx, B.arm.dz), hx * B.arm.dx + hz * B.arm.dz) })).sort((p, q) => p.bend - q.bend);
     if (!list.length) continue;
-    const straight = list.reduce((p, q) => (Math.abs(q.bend) < Math.abs(p.bend) ? q : p)), hasStraight = Math.abs(straight.bend) < 0.9, last = inL.lanes.length - 1;
+    const straight = list.reduce((p, q) => (Math.abs(q.bend) < Math.abs(p.bend) ? q : p)), hasStraight = Math.abs(straight.bend) < 0.9 && !(j.through && (j.through.sides.includes(A) || j.through.sides.includes(straight.B))), last = inL.lanes.length - 1;
     const allowed = (lane: Lane, e: typeof straight) => last === 0 || !!j.ring || (e === straight && hasStraight) || (e.bend < 0 ? lane.index === 0 : lane.index === last);
     for (const lane of inL.lanes) {
       let mine = list.filter((e) => allowed(lane, e));
       if (!mine.length) mine = list;
       for (const e of mine) {
         const n = e.link.lanes.length, isStraight = e === straight && hasStraight;
-        const to = e.link.lanes[isStraight ? Math.min(lane.index, n - 1) : j.ring ? 0 : e.bend < 0 ? 0 : n - 1]!;
+        const to = e.link.lanes[isStraight ? straightOn(lane.index, last + 1, n) : j.ring ? 0 : e.bend < 0 ? 0 : n - 1]!;
         const t = turnTrack(j, lane, to, A, e.B);
         const onMain = !main || main.includes(A), easy = isStraight || e.bend < 0;
         let speed = 99;
@@ -260,7 +263,7 @@ export class LaneGraph {
         if (i) into.set(a, i);
         if (o) out.set(a, o);
       }
-      const geo = [...into.values(), ...out.values(), j.ring ? 1 : 0, j.through ? 1 : 0, (j.node.ctl?.ban ?? []).join()], old = this.crosses.get(id);
+      const geo = [...into.values(), ...out.values(), j.ring ? 1 : 0, j.through ? 1 : 0, merges(j) ? 1 : 0, (j.node.ctl?.ban ?? []).join()], old = this.crosses.get(id);
       let c: Cross;
       if (old && old.geo.length === geo.length && old.geo.every((g, i) => g === geo[i])) c = old;
       else {

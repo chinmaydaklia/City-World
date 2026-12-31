@@ -9,12 +9,13 @@ import type { Terrain } from '../sim/terrain';
 import type { Box } from '../game';
 import { GLSL, HOLE, U, useShared } from './env';
 
-const ROOT = 24576, MIN = 192, CELLS = 28;
+/** Land along the river is never coarser than RIVER, so that the river does not break up from far away. */
+const ROOT = 24576, MIN = 192, CELLS = 28, RIVER = 1536;
 /** Length of open cutting kept in front of and just inside a tunnel mouth. */
 export const PORTAL_CUT = 14;
 
 export interface RoadView { net: Network; structures: ReadonlyMap<number, Interval[]>; troughs: ReadonlyMap<number, Span[]>; terrain: Terrain }
-interface Tile { x: number; z: number; size: number; key: string; land: THREE.Mesh | null; water: THREE.Mesh | null; dirty: boolean; used: number; kids: Tile[] | null }
+interface Tile { x: number; z: number; size: number; key: string; land: THREE.Mesh | null; water: THREE.Mesh | null; dirty: boolean; used: number; kids: Tile[] | null; river: boolean }
 
 /** Shapes the ground to roads: banks up to raised ones, cuts down to sunken ones. */
 export function carve(h: Float32Array, road: Float32Array, n: number, x0: number, z0: number, cell: number, view: RoadView): void {
@@ -26,7 +27,8 @@ export function carve(h: Float32Array, road: Float32Array, n: number, x0: number
     const trim = (id: number, atA: boolean) => { const j = junctionOf(view.net, view.net.nodes.get(id)!); return j.plain ? 0 : j.arms.find((a) => a.arm.seg === seg && a.arm.atA === atA)?.trim ?? 0; };
     const t0 = trim(seg.a, true), t1 = p.length - trim(seg.b, false);
     const best = new Map<number, [number, number, number]>(), decks = new Map<number, [number, number]>();
-    for (const q of p.pts) {
+    for (let c = 0; c < p.pts.length; c++) {
+      const q = p.pts[c]!, q0 = p.pts[c - 1] ?? q, q1 = p.pts[c + 1] ?? q, reach = (q1.s - q0.s) / 2, rise = (q1.y - q0.y) / (q1.s - q0.s || 1);
       let open = kindAt(iv, q.s) === 'open';
       if (!open && kindAt(iv, q.s) === 'tunnel') {
         const t = iv.find((i) => q.s <= i.s1)!;
@@ -48,7 +50,8 @@ export function carve(h: Float32Array, road: Float32Array, n: number, x0: number
         if (d > R) continue;
         const k = j * n + i, b = best.get(k);
         if (deck) { const e = decks.get(k); if (!e) decks.set(k, [d, q.y]); else if (d < e[0]) { e[0] = d; e[1] = q.y; } continue; }
-        const y = natural ? NaN : q.y;
+        // Height of the road right beside this spot, not just at the nearest point measured along it.
+        const along = (x0 + i * cell - q.x) * q.tx + (z0 + j * cell - q.z) * q.tz, y = natural ? NaN : q.y + rise * clamp(along, -reach, reach);
         if (!b) best.set(k, [d, y, mouth ? 4 : 0]); else if (d < b[0]) { b[0] = d; b[1] = y; b[2] = mouth ? 4 : 0; }
       }
     }
@@ -79,8 +82,12 @@ export function carve(h: Float32Array, road: Float32Array, n: number, x0: number
   for (let k = 0; k < h.length; k++) if (h[k]! > cap[k]!) h[k] = cap[k]!;
 }
 
-function landMaterial(): THREE.Material {
+/** Seen from higher than this, the finest patterns are too small to show, so they are left out. */
+const FAR = 4500;
+const FAR_DEF = { FAR: '' };
+function landMaterial(far: boolean): THREE.Material {
   const m = new THREE.MeshLambertMaterial();
+  if (far) m.defines = { ...FAR_DEF };
   m.onBeforeCompile = (s) => {
     useShared(s);
     s.vertexShader = s.vertexShader.replace('#include <common>', '#include <common>\nattribute vec3 aux; varying vec3 vAux; varying vec3 vW; varying vec3 vN2;')
@@ -89,7 +96,12 @@ function landMaterial(): THREE.Material {
       vec3 crop(float h){ if(h<.22) return vec3(.17,.215,.075); if(h<.4) return vec3(.33,.285,.125); if(h<.6) return vec3(.12,.18,.06); if(h<.74) return vec3(.235,.18,.115); if(h<.88) return vec3(.155,.21,.075); return vec3(.27,.28,.115); }`)
       .replace('#include <color_fragment>', `
       cutHole(vW.xz);
-      vec4 n1=texture2D(uNoise,vW.xz/1900.), n2=texture2D(uNoise,vW.zx/310.), n3=texture2D(uNoise,vW.xz/37.);
+      vec4 n1=texture2D(uNoise,vW.xz/1900.), n2=texture2D(uNoise,vW.zx/310.);
+      #ifdef FAR
+      vec4 n3=vec4(.5);
+      #else
+      vec4 n3=texture2D(uNoise,vW.xz/37.);
+      #endif
       float px=length(fwidth(vW.xz));
       float near=1.-smoothstep(.25,1.6,px);
       float slope=1.-normalize(vN2).y;
@@ -127,8 +139,9 @@ function landMaterial(): THREE.Material {
   return m;
 }
 
-function waterMaterial(): THREE.ShaderMaterial {
+function waterMaterial(far: boolean): THREE.ShaderMaterial {
   return new THREE.ShaderMaterial({
+    defines: far ? { ...FAR_DEF } : {},
     transparent: true, depthWrite: false, fog: true,
     uniforms: { ...THREE.UniformsUtils.clone(THREE.UniformsLib.fog), ...U },
     vertexShader: `attribute float depth; varying float vDepth; varying vec3 vW;
@@ -144,7 +157,11 @@ function waterMaterial(): THREE.ShaderMaterial {
       void main(){
         cutHole(vW.xz);
         vec3 V=normalize(cameraPosition-vW); float dist=length(cameraPosition-vW);
-        vec2 g=rip(vW.xz,34.,vec2(.011,.006))+rip(vW.zx,21.,vec2(-.009,.012))-1.2+ (rip(vW.xz,190.,vec2(.0016,-.002))-.6)*.8;
+        vec2 g=vec2(0.);
+        #ifndef FAR
+        g=rip(vW.xz,34.,vec2(.011,.006))+rip(vW.zx,21.,vec2(-.009,.012))-1.2;
+        #endif
+        g+= (rip(vW.xz,190.,vec2(.0016,-.002))-.6)*.8;
         float amp=.17/(1.+dist*.0011);
         vec3 N=normalize(vec3(g.x*amp,1.,g.y*amp));
         float fres=.03+.97*pow(1.-max(dot(N,V),0.),5.);
@@ -156,7 +173,10 @@ function waterMaterial(): THREE.ShaderMaterial {
         body*=.85+.3*texture2D(uNoise,vW.xz/900.).r;
         vec3 c=mix(body,sky,fres);
         float sp=max(dot(R,uSunDir),0.); c+=uSunCol*(pow(sp,260.)*1.7+pow(sp,28.)*.1);
-        float wave=texture2D(uNoise,vW.xz/26.+vec2(uTime*.012,0.)).r;
+        float wave=.5;
+        #ifndef FAR
+        wave=texture2D(uNoise,vW.xz/26.+vec2(uTime*.012,0.)).r;
+        #endif
         float foam=smoothstep(.62,.0,vDepth-wave*.75+.22*sin(uTime*.7+vW.x*.02+vW.z*.03));
         c=mix(c,vec3(.86,.9,.9)*day,foam*.5);
         gl_FragColor=vec4(c,clamp(.32+vDepth*.62,0.,.985));
@@ -170,9 +190,10 @@ function waterMaterial(): THREE.ShaderMaterial {
 /** Ground and water as a quadtree: small tiles near the camera, large ones far away. */
 export class Land {
   readonly group = new THREE.Group();
-  private readonly mat = landMaterial();
-  private readonly wmat = waterMaterial();
-  private readonly root = this.tile(0, 0, ROOT);
+  private readonly mats = [landMaterial(false), landMaterial(true)] as const;
+  private readonly wmats = [waterMaterial(false), waterMaterial(true)] as const;
+  private far: 0 | 1 = 0;
+  private readonly root: Tile;
   private frame = 0;
   private ready = 0;
   private readonly live = new Set<Tile>();
@@ -180,6 +201,9 @@ export class Land {
   busy = true;
 
   constructor(private readonly terrain: Terrain, private view: RoadView) {
+    this.root = this.tile(0, 0, ROOT);
+    // Never drawn: these only let the far away materials be prepared in advance.
+    for (const m of [this.mats[1], this.wmats[1]]) { const o = new THREE.Mesh(new THREE.BufferGeometry(), m); o.visible = false; o.receiveShadow = m === this.mats[1]; this.group.add(o); }
     const n = CELLS + 1, idx: number[] = [];
     for (let j = 0; j < CELLS; j++) for (let i = 0; i < CELLS; i++) {
       const a = j * n + i, b = a + 1, c = a + n, d = c + 1;
@@ -199,7 +223,7 @@ export class Land {
   private readonly edge: number[];
 
   private tile(x: number, z: number, size: number): Tile {
-    return { x, z, size, key: `${x},${z},${size}`, land: null, water: null, dirty: true, used: 0, kids: null };
+    return { x, z, size, key: `${x},${z},${size}`, land: null, water: null, dirty: true, used: 0, kids: null, river: size > RIVER && this.terrain.riverIn(x, z, size) };
   }
   setRoads(view: RoadView, dirty: Box[]): void {
     this.view = view;
@@ -214,7 +238,7 @@ export class Land {
     const cell = t.size / CELLS, n = CELLS + 3, x0 = t.x - t.size / 2 - cell, z0 = t.z - t.size / 2 - cell;
     const h = new Float32Array(n * n), road = new Float32Array(n * n);
     let low = Infinity;
-    for (let j = 0; j < n; j++) for (let i = 0; i < n; i++) low = Math.min(low, (h[j * n + i] = this.terrain.heightAt(x0 + i * cell, z0 + j * cell)));
+    for (let j = 0; j < n; j++) for (let i = 0; i < n; i++) low = Math.min(low, (h[j * n + i] = this.terrain.heightAt(x0 + i * cell, z0 + j * cell, cell > 40 ? cell * 0.95 : 0)));
     if (cell <= 40) carve(h, road, n, x0, z0, cell, this.view);
     const m = CELLS + 1, count = m * m + this.edge.length;
     const pos = new Float32Array(count * 3), nor = new Float32Array(count * 3), aux = new Float32Array(count * 3);
@@ -242,7 +266,7 @@ export class Land {
     g.boundingSphere = new THREE.Sphere(new THREE.Vector3(0, (ymin + ymax) / 2, 0), Math.hypot(t.size * 0.71, (ymax - ymin) / 2 + t.size * 0.03));
     const vis = t.land?.visible ?? false;
     this.drop(t);
-    t.land = new THREE.Mesh(g, this.mat);
+    t.land = new THREE.Mesh(g, this.mats[this.far]);
     t.land.receiveShadow = true;
     t.land.position.set(t.x, 0, t.z);
     t.land.visible = vis;
@@ -259,7 +283,7 @@ export class Land {
         w.setAttribute('position', new THREE.BufferAttribute(wp, 3));
         w.setAttribute('depth', new THREE.BufferAttribute(depth, 1));
         w.setIndex(idx);
-        t.water = new THREE.Mesh(w, this.wmat);
+        t.water = new THREE.Mesh(w, this.wmats[this.far]);
         t.water.position.copy(t.land.position);
         t.water.visible = vis;
         this.group.add(t.water);
@@ -277,6 +301,8 @@ export class Land {
   /** Picks the tiles to draw, building a few missing ones per frame. `budget` is in milliseconds. */
   update(eye: THREE.Vector3, detail: number, budget: number): void {
     this.frame++;
+    const far = eye.y > FAR ? 1 : 0;
+    if (far !== this.far) { this.far = far; for (const t of this.live) { t.land!.material = this.mats[far]; if (t.water) t.water.material = this.wmats[far]; } }
     for (const t of this.live) { t.land!.visible = false; if (t.water) t.water.visible = false; }
     const until = performance.now() + budget;
     let pending = false;
@@ -286,7 +312,7 @@ export class Land {
       t.used = this.frame;
       const h = t.size / 2, dx = Math.max(0, Math.abs(eye.x - t.x) - h), dz = Math.max(0, Math.abs(eye.z - t.z) - h);
       const d = Math.hypot(dx, dz, Math.max(0, eye.y - 20));
-      if (t.size > MIN && d < t.size * detail) {
+      if (t.river || (t.size > MIN && d < t.size * detail)) {
         const q = t.size / 4;
         t.kids ??= [this.tile(t.x - q, t.z - q, t.size / 2), this.tile(t.x + q, t.z - q, t.size / 2), this.tile(t.x - q, t.z + q, t.size / 2), this.tile(t.x + q, t.z + q, t.size / 2)];
         const missing = t.kids.filter((k) => !k.land);

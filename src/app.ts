@@ -184,7 +184,14 @@ export class App {
   demolishSelected(): void { const ids = this.selected.map((s) => s.id); this.selected = []; this.game.demolish(ids); this.select([]); }
   reshape(s: Segment): void { this.setMode('road'); this.shelf = false; this.draw.reshape(s); }
   /** Changes the type of the picked roads. */
-  retype(type: RoadTypeId): void { const r = retype(this.game.net, this.selected.map((s) => s.id), type); if ('why' in r) this.ui.toast(r.why, 5000); else this.game.adopt(r.net); }
+  retype(type: RoadTypeId): void {
+    const r = retype(this.game.net, this.selected.map((s) => s.id), type); 
+    if ('why' in r) { this.ui.toast(r.why, 5000); return; }
+    const had = this.game.gone.size;
+    this.game.adopt(r.net);
+    const n = this.game.gone.size - had;
+    if (n > 0) this.ui.toast(`Replaced ${n} building${n > 1 ? 's' : ''}. Undo brings ${n > 1 ? 'them' : 'it'} back.`);
+  }
   reverse(): void { this.game.adopt(reverse(this.game.net, this.selected.map((s) => s.id))); }
   wholeRoad(): void { const n = this.game.net; this.select([...new Set(this.selected.flatMap((s) => roadOf(n, s.id)))].map((i) => n.segs.get(i)!)); }
   setSnapping(on: boolean): void {

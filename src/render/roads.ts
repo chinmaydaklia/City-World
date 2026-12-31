@@ -1,10 +1,11 @@
 import * as THREE from 'three';
+import { ROAD_TYPES } from '../sim/roadTypes';
 import { armsOf, pathOf } from '../sim/network';
 import { kindAt } from '../sim/profile';
 import type { Game } from '../game';
 import { GLSL, U, useShared } from './env';
 import { Geo } from './geo';
-import { junctionOf, type Junction } from '../sim/junction';
+import { junctionOf, merges, type Junction } from '../sim/junction';
 import { junctionPart, segmentPart, type Lamp, type Part } from './roadMesh';
 
 const CHUNK = 512;
@@ -92,7 +93,7 @@ export class Roads {
     for (const seg of net.segs.values()) {
       const iv = structures.get(seg.id)!, ja = joints.get(seg.a)!, jb = joints.get(seg.b)!, p = pathOf(seg);
       const trimA = ja.arms.find((a) => a.arm.seg === seg && a.arm.atA)!.trim, trimB = jb.arms.find((a) => a.arm.seg === seg && !a.arm.atA)!.trim;
-      const busy = (j: Junction) => j.arms.length > 2 && !(j.through && (seg.type === 'highway' || seg.type === 'ramp')), busyA = busy(ja), busyB = busy(jb);
+      const busy = (j: Junction) => j.arms.length > 2 && !merges(j) && !(j.through && ROAD_TYPES[seg.type].barrier), busyA = busy(ja), busyB = busy(jb);
       const sunk = troughs.get(seg.id) ?? [];
       let below = '';
       if (sunk.length || iv.some((i) => i.kind === 'bridge')) for (const o of net.segs.values()) { if (o === seg) continue; const q = pathOf(o); if (q.minX < p.maxX + 20 && q.maxX > p.minX - 20 && q.minZ < p.maxZ + 20 && q.maxZ > p.minZ - 20) below += `${o.id}${structures.get(o.id)!.map((i) => i.kind[0]! + i.s0.toFixed(1)).join('')},`; }
@@ -103,7 +104,7 @@ export class Roads {
     for (const j of joints.values()) {
       const kind = (a: Junction['arms'][number]) => { const iv = structures.get(a.arm.seg.id)!; return kindAt(iv, a.arm.atA ? 0 : pathOf(a.arm.seg).length); };
       if (j.plain && armsOf(net, j.node.id).length !== 1) continue;
-      const key = `${j.node.id}|${j.through ? 't' : ''}${j.through || j.arms.length > 2 ? j.arms.map((a) => a.trim.toFixed(1)).join() : ''}|${j.ring ? `o${j.ring.r}|${j.arms.map((a) => a.trim.toFixed(2))}` : ''}|${j.arms.map((a) => `${a.arm.seg.id}${a.arm.seg.type}${a.arm.atA}${kind(a)[0]}`).join()}`;
+      const key = `${j.node.id}|${j.through ? 't' : ''}${merges(j) ? 'm' : ''}${j.through || j.arms.length > 2 ? j.arms.map((a) => a.trim.toFixed(1)).join() : ''}|${j.ring ? `o${j.ring.r}|${j.arms.map((a) => a.trim.toFixed(2))}` : ''}|${j.arms.map((a) => `${a.arm.seg.id}${a.arm.seg.type}${a.arm.atA}${kind(a)[0]}`).join()}`;
       put(`n${j.node.id}`, j.node.x, j.node.z, key, () => junctionPart(j, kind, terrain));
     }
     for (const id of this.parts.keys()) if (!seen.has(id)) this.parts.delete(id);

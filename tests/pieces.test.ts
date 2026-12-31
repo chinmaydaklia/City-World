@@ -1,9 +1,14 @@
 import { describe, expect, it, test } from 'vitest';
-import { controlOf, junctionOf } from '../src/sim/junction';
+import { controlOf, junctionOf, merges } from '../src/sim/junction';
 import { emptyNetwork, pathOf, reverse, roadOf, type Network } from '../src/sim/network';
 import { PIECES, planPiece } from '../src/sim/pieces';
 import { LaneGraph, type Link } from '../src/sim/lanes';
-import { retype } from '../src/sim/plan';
+import { laneOffsets } from '../src/sim/junction';
+import { commit, planRoute, retype } from '../src/sim/plan';
+import { ROAD_TYPES, type RoadTypeId } from '../src/sim/roadTypes';
+import { Game } from '../src/game';
+import { run } from './overlap';
+import { Traffic } from '../src/sim/traffic';
 import { Terrain } from '../src/sim/terrain';
 
 class Flat extends Terrain { override heightAt() { return 10; } }
@@ -64,4 +69,65 @@ test.each([['clover', 4], ['exit', 4]] as const)('%s: every way in leads to ever
     for (const l of todo) if (!outs.includes(l)) for (const n of l.next) if (!seen.has(n.link)) { seen.add(n.link); todo.push(n.link); }
     for (const to of outs) if (to.seg !== from.seg) expect(seen.has(to), `${from.id} to ${to.id}`).toBe(true);
   }
+});
+
+describe('more lanes', () => {
+  const wide = ['avenue', 'avenue6', 'avenue8', 'highway', 'highway6', 'highway8'] as const;
+  it('lanes fit inside the road and never touch each other or the middle', () => {
+    for (const id of wide) {
+      const t = ROAD_TYPES[id], o = laneOffsets(id);
+      expect(o.length).toBe(t.lanes / 2);
+      o.forEach((v, i) => { expect(-v + 1.3).toBeLessThan(t.carriage / 2); expect(-v - 1.3).toBeGreaterThan(t.median / 2); if (i) expect(v - o[i - 1]!).toBeGreaterThan(3.2); });
+    }
+  });
+  it.each([['avenue', 'avenue8'], ['avenue6', 'avenue'], ['highway', 'highway6'], ['highway8', 'highway']] as const)('every lane of %s leads on into %s', (a, b) => {
+    const at = (x: number) => ({ x, z: 0 }), line = (type: RoadTypeId, x0: number, x1: number, net: Network, id?: number) => commit(net, planRoute(net, F, { type, bridge: 'auto', curves: [[at(x0), at(x0 + (x1 - x0) / 3), at(x1 - (x1 - x0) / 3), at(x1)]], start: { h: 0, ...(id !== undefined && { snap: { kind: 'node' as const, id } }) }, end: { h: 0 }, midH: null, cross: 'join' }));
+    let net = line(a, -400, 0, emptyNetwork());
+    net = line(b, 0, 400, net, [...net.nodes.values()].find((n) => n.x === 0)!.id);
+    expect(junctionOf(net, [...net.nodes.values()].find((n) => n.x === 0)!).through).toBeTruthy();
+    const t = new Traffic(net, [], new Set(), 3);
+    const ends = [...net.nodes.values()].filter((n) => n.x !== 0);
+    expect(ends.length).toBe(2);
+    expect([...t.graph.links.values()].every((l) => l.lanes.every((k) => k.turns.length > 0))).toBe(true);
+  });
+  it('a town of eight-lane avenues, narrowing here and there, runs without touching or blocking', () => {
+    const g = new Game(7), av = [...g.net.segs.values()].filter((s) => s.type === 'avenue');
+    let done = 0;
+    av.forEach((s, i) => { const r = retype(g.net, [s.id], i % 4 ? 'avenue8' : 'avenue6'); if ('net' in r) { g.adopt(r.net); done++; } });
+    expect(done).toBeGreaterThan(av.length / 2);
+    g.traffic.rate = 200; g.traffic.prime(300);
+    const before = g.traffic.arrived;
+    run(g.traffic, 300);
+    expect(g.traffic.arrived - before).toBeGreaterThan(300);
+    const used = new Set(g.traffic.vehicles.map((v) => v.path[0]!).flatMap((k) => (k.kind === 'lane' && k.link.lanes.length === 4 ? [k.index] : [])));
+    expect([...used].sort()).toEqual([0, 1, 2, 3]);
+  });
+});
+
+describe('merging instead of a junction', () => {
+  const L = (x0: number, z0: number, x1: number, z1: number) => [{ x: x0, z: z0 }, { x: x0 + (x1 - x0) / 3, z: z0 + (z1 - z0) / 3 }, { x: x1 - (x1 - x0) / 3, z: z1 - (z1 - z0) / 3 }, { x: x1, z: z1 }] as const;
+  const make = (main: RoadTypeId, side: RoadTypeId) => {
+    const g = new Game(7); g.clearRoads();
+    const road = (type: RoadTypeId, c: ReturnType<typeof L>, on: boolean) => { const seg = [...g.net.segs.keys()][0]; const p = g.plan({ type, bridge: 'auto', curves: [[...c]], start: { h: 0 }, end: { h: 0, ...(on && { snap: { kind: 'seg' as const, id: seg! } }) }, midH: null, cross: 'join' }); expect(p.issues.filter((i) => i.level === 'block')).toEqual([]); return p; };
+    // Driving on the left, a road on the north side of an eastbound one is on its near side.
+    g.build(road(main, L(500, -100, 1100, -100), false));
+    const p = road(side, L(600, -320, 800, -100), true);
+    expect(g.canMerge(p)).toBe(true);
+    g.build(p, undefined, true);
+    return g;
+  };
+  it.each([['street', 'street'], ['avenue', 'oneway'], ['avenue8', 'ramp'], ['highway', 'street'], ['oneway', 'lane']] as const)('%s takes in %s without a crossing', (main, side) => {
+    const g = make(main, side), j = [...g.net.nodes.values()].map((n) => junctionOf(g.net, n)).find((q) => q.arms.length === 3)!;
+    expect(merges(j)).toBe(true);
+    expect(j.through!.sides.map((s) => s.arm.seg.type)).toEqual([side]);
+    const x = [...g.traffic.graph.crosses.values()].find((c) => c.j.arms.length === 3)!, s = j.through!.sides[0]!.arm.seg.id;
+    expect(x.control).toBe('giveway');
+    const into = x.turns.filter((t) => t.from.link.seg.id === s);
+    expect(into.length).toBeGreaterThan(0);
+    // Everything from the side road lands in one single lane of the main road.
+    expect(new Set(into.map((t) => t.to)).size).toBe(1);
+    expect(x.turns.filter((t) => !t.from.link.seg.id || t.from.link.seg.id !== s).filter((t) => t.to.link.seg.id !== s).every((t) => t.main)).toBe(true);
+    expect(g.undo()).toBe(true);
+    expect([...g.net.nodes.values()].every((n) => !n.ctl)).toBe(true);
+  });
 });

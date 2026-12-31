@@ -78,6 +78,29 @@ export async function trafficSteps({ page, drag, ev, tap, look, step, shot, net,
     await tap('Undo'); assert.equal(await net(), saved);
     await tap('Close');
   });
+  await step('lanes are added to a built avenue, and a road merges without a junction', async () => {
+    await tap('Explore');
+    await ev(() => { const s = [...app.game.net.segs.values()].filter((q) => q.type === 'avenue')[1]; const n = app.game.net.nodes.get(s.a); app.view.rig.jump({ x: n.x, z: n.z, dist: 200, yaw: 0, pitch: 1.1 }); app.view.settle(); app.select([s]); });
+    await tap('6 lanes');
+    assert.equal(await ev(() => app.selected[0].type), 'avenue6');
+    await ev(() => app.view.settle()); await shot('17-lanes');
+    await tap('Undo'); assert.equal(await net(), saved); await tap('Close');
+    // A road on open land, then another drawn by touch onto its side.
+    await ev(() => {
+      const L = (a, b) => [a, { x: a.x + (b.x - a.x) / 3, z: a.z + (b.z - a.z) / 3 }, { x: b.x - (b.x - a.x) / 3, z: b.z - (b.z - a.z) / 3 }, b];
+      app.game.build(app.game.plan({ type: 'street', bridge: 'auto', curves: [L({ x: -2750, z: 1500 }, { x: -2450, z: 1500 })], start: { h: 0 }, end: { h: 0 }, midH: null, cross: 'join' }));
+      app.view.rig.jump({ x: -2600, z: 1500, dist: 260, yaw: 0, pitch: 1.3 }); app.view.settle();
+    });
+    await tap('Roads'); await tap('Line');
+    const at = (x, z) => ev(([px, pz]) => { const q = app.view.rig.project({ x: px, y: app.game.terrain.heightAt(px, pz), z: pz }); return { x: q.x, y: q.y }; }, [x, z]);
+    await drag(await at(-2630, 1420), await at(-2590, 1500));
+    await tap('Merging lane'); await shot('18-merge');
+    await page.getByRole('button', { name: /^Build / }).tap();
+    assert.equal(await ev(() => [...app.game.net.nodes.values()].filter((n) => n.ctl?.kind === 'merge').length), 1);
+    await ev(() => { app.setMode('look'); app.open([...app.game.net.nodes.values()].find((n) => n.ctl?.kind === 'merge').id); app.view.settle(); }); await shot('19-merged');
+    await tap('Undo'); await tap('Undo'); assert.equal(await net(), saved);
+    await ev(() => { app.open(null); app.draw.merge = false; });
+  });
   await step('traffic view and level', async () => {
     await look({ ...view, dist: 1200 });
     await tap('Traffic view'); await tap('Rush');

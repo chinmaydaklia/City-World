@@ -1,3 +1,4 @@
+import { ROAD_TYPES } from './roadTypes';
 import type { LaneGraph, Link } from './lanes';
 import { pathOf, type Network, type Segment } from './network';
 import type { Building } from './town';
@@ -16,7 +17,7 @@ export class Places {
   constructor(net: Network, graph: LaneGraph, buildings: readonly Building[], gone: ReadonlySet<number>) {
     const cells = new Map<number, { seg: Segment; i: number }[]>(), key = (x: number, z: number) => Math.floor(x / CELL) * 8192 + Math.floor(z / CELL);
     for (const seg of net.segs.values()) {
-      if (seg.type === 'highway' || seg.type === 'ramp') continue;
+      if (ROAD_TYPES[seg.type].barrier) continue;
       pathOf(seg).pts.forEach((p, i) => { const k = key(p.x, p.z), l = cells.get(k); if (l) l.push({ seg, i }); else cells.set(k, [{ seg, i }]); });
     }
     for (const b of buildings) {

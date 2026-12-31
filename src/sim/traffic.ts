@@ -378,7 +378,7 @@ export class Traffic {
     if (!here && near) { for (const l of all) if (suits(l) && (to < 0 || Math.abs(l.index - lane.index) < Math.abs(to - lane.index))) to = l.index; } else {
       const want = Math.min(v.top, lane.link.speed);
       if (lane.index > 0 && v.top < 16) to = lane.index - 1;
-      else if (lead && gap < 15 + v.v * 2.5 && Math.min(lead.v, lead.top) < want * 0.8) to = lane.index === 0 ? 1 : lane.index - 1;
+      else if (lead && gap < 15 + v.v * 2.5 && Math.min(lead.v, lead.top) < want * 0.8) to = lane.index < all.length - 1 ? lane.index + 1 : lane.index - 1;
       if (to < 0 || !all[to] || (!suits(all[to]!) && left < 500)) return;
     }
     if (to < 0) return;

@@ -81,7 +81,7 @@ export class Trees {
     // Street trees along avenues.
     for (const seg of net.segs.values()) {
       const t = ROAD_TYPES[seg.type];
-      if (seg.type !== 'avenue') continue;
+      if (t.kind !== 'avenue') continue;
       const p = pathOf(seg), iv = structures.get(seg.id)!;
       if (p.minX > tx + TILE || p.maxX < tx || p.minZ > tz + TILE || p.maxZ < tz) continue;
       for (let s = 27, k = 0; s < p.length - 24; s += 12, k++) {

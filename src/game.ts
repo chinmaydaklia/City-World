@@ -1,5 +1,5 @@
 import { demolish, emptyNetwork, pathOf, restyle, setControl, type Network } from './sim/network';
-import { commit, planRoute, type Draft, type Plan } from './sim/plan';
+import { commit, mergeable, planRoute, type Draft, type Plan } from './sim/plan';
 import { structures, troughs, type Interval, type Span } from './sim/profile';
 import { reserveNetwork, type Space } from './sim/space';
 import { Terrain } from './sim/terrain';
@@ -76,7 +76,15 @@ export class Game {
   }
   /** Takes on a network worked out elsewhere, as one undo step. */
   adopt(net: Network): void { this.apply(net); }
-  build(plan: Plan, replace?: number): void { this.apply(commit(this.baseFor(replace), plan)); }
+  /** `merge` joins the road's ends as merging lanes, without a crossing, wherever that can be done. */
+  build(plan: Plan, replace?: number, merge = false): void {
+    const base = this.baseFor(replace);
+    let net = commit(base, plan);
+    if (merge) for (const id of mergeable(base, plan, net)) net = setControl(net, id, { kind: 'merge' });
+    this.apply(net);
+  }
+  /** Whether a planned road could merge at either end. */
+  canMerge(plan: Plan, replace?: number): boolean { const base = this.baseFor(replace); return plan.ok && !!(plan.from || plan.to) && mergeable(base, plan, commit(base, plan)).length > 0; }
   demolish(ids: number[]): void { this.apply(demolish(this.net, ids)); }
   setBridge(id: number, bridge: BridgeStyle): void { this.apply(restyle(this.net, id, { bridge })); }
   setControl(node: number, ctl: Control): void { this.apply(setControl(this.net, node, ctl)); }
