@@ -101,6 +101,38 @@ export async function trafficSteps({ page, drag, ev, tap, look, step, shot, net,
     await tap('Undo'); await tap('Undo'); assert.equal(await net(), saved);
     await ev(() => { app.open(null); app.draw.merge = false; });
   });
+  await step('a road goes through a building, rests on its roof, or clears it, as chosen', async () => {
+    const shaped = () => ev(() => JSON.stringify([[...app.game.shapes], [...app.game.gone]])), before = await shaped();
+    const id = await ev(() => {
+      const g = app.game, L = (a, b) => [a, { x: a.x + (b.x - a.x) / 3, z: a.z + (b.z - a.z) / 3 }, { x: b.x - (b.x - a.x) / 3, z: b.z - (b.z - a.z) / 3 }, b];
+      const line = (b, r) => L({ x: b.x - Math.sin(b.rot) * r, z: b.z - Math.cos(b.rot) * r }, { x: b.x + Math.sin(b.rot) * r, z: b.z + Math.cos(b.rot) * r });
+      const fits = (b, meet) => { const p = g.plan({ type: 'street', bridge: 'auto', curves: [line(b, 60)], start: { h: 0 }, end: { h: 0 }, midH: null, cross: meet === 'roof' ? 'over' : 'join', meet }); return p.ok && p.met.some((m) => m.building === b && m.how === meet); };
+      const b = g.buildings.find((x) => x.kind === 'office' && fits(x, 'through') && fits(x, 'roof'));
+      app.view.rig.jump({ x: b.x + Math.sin(b.rot) * 5, z: b.z + Math.cos(b.rot) * 5, dist: 270, yaw: b.rot, pitch: 1.2 }); app.view.settle();
+      window.ends = [line(b, 60)[0], line(b, 60)[3]];
+      return b.id;
+    });
+    await tap('Roads'); await tap('Line');
+    await ev(() => { app.draw.setType('street'); app.draw.snapping = false; });
+    const at = (i) => ev((k) => { const p = window.ends[k], q = app.view.rig.project({ ...p, y: app.game.terrain.heightAt(p.x, p.z) }); return { x: q.x, y: q.y }; }, i);
+    const seen = [await at(1), await at(0)], dock = await ev(() => app.ui.clearHeight);
+    for (const p of seen) assert.ok(p.x > 60 && p.x < 330 && p.y > 130 && p.y < dock - 20, `drawing on open map: ${JSON.stringify([seen, dock])}`);
+    await drag(await at(1), await at(0));
+    const how = () => ev((k) => app.draw.plan.met.find((m) => m.building.id === k)?.how, id);
+    assert.equal(await how(), 'through'); await shot('20-through');
+    await page.getByRole('button', { name: /^Build / }).tap();
+    assert.ok(await ev((k) => app.game.shapes.get(k)?.open && !app.game.gone.has(k), id));
+    await ev(() => { app.setMode('look'); app.view.settle(); }); await shot('21-through-built');
+    await tap('Undo'); assert.equal(await net(), saved);
+    await tap('Roads'); await drag(await at(1), await at(0));
+    await tap('Clear'); assert.equal(await how(), 'clear');
+    await tap('On roof'); assert.equal(await how(), 'roof'); await shot('22-roof');
+    await page.getByRole('button', { name: /^Build / }).tap();
+    assert.ok(await ev((k) => app.game.shapes.get(k)?.rest && !app.game.gone.has(k), id));
+    await tap('Undo'); assert.equal(await net(), saved);
+    assert.equal(await shaped(), before);
+    await ev(() => { app.draw.snapping = true; app.setMode('look'); });
+  });
   await step('traffic view and level', async () => {
     await look({ ...view, dist: 1200 });
     await tap('Traffic view'); await tap('Rush');

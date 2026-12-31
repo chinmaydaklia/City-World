@@ -1,12 +1,14 @@
+import { blocks, canRest, groundOf, HEADROOM, openingFor, peakOf, restFor, restLevel, spanOver, valueOf, type Keep, type Meet } from './meet';
 import { armViews, mergeFit } from './junction';
 import { Arc, minRadius, pinEnds, subCurve, type Cubic, type P2 } from './curve';
 import {
   armsOf, buildPath, crossings, nearestOnPath, pathAt, pathOf, sampleYs,
   type Network, type NetNode, type Path, type PathPoint, type Segment,
 } from './network';
-import { groundLevel, groundProfile, structureOf, throughPins, TUNNEL_AT, WATER_CLEARANCE, withRamps, type Interval, type Pin } from './profile';
+import { groundLevel, groundProfile, kindAt, structureOf, throughPins, TUNNEL_AT, WATER_CLEARANCE, withRamps, type Interval, type Pin } from './profile';
 import { COST_FACTOR, halfWidth, ROAD_TYPES, type BridgeStyle, type RoadTypeId } from './roadTypes';
 import { CITY_HALF, type Terrain } from './terrain';
+import type { Building } from './town';
 
 export const JOIN_GAP = 1;
 export const CLEARANCE = 5.5;
@@ -29,9 +31,11 @@ export interface Draft {
   /** Height above ground halfway along, or null to let the land decide. */
   midH: number | null;
   cross: CrossMode;
+  /** What to do about buildings in the way. Left out, the game picks what suits them best. */
+  meet?: Meet;
 }
 
-export type IssueCode = 'short' | 'bounds' | 'radius' | 'steep' | 'angle' | 'clearance' | 'overlap' | 'self' | 'close' | 'arms' | 'water';
+export type IssueCode = 'short' | 'bounds' | 'radius' | 'steep' | 'angle' | 'clearance' | 'overlap' | 'self' | 'close' | 'arms' | 'water' | 'hung';
 export interface Issue { level: 'block' | 'warn'; code: IssueCode; text: string; s0?: number; s1?: number }
 
 type Target = { node: number } | { seg: number; s: number };
@@ -49,7 +53,10 @@ export interface Plan {
   s0: number; s1: number;
   from?: Target; to?: Target;
   joints: number[];
+  /** Buildings the road affects, what happens to each, and the choices that would work for at least one. */
+  met: Met[]; meet: Meet; choices: Meet[];
 }
+export interface Met { building: Building; how: Meet }
 
 /** Joins the curves of a draft into one path at height zero. */
 function flatPath(curves: Cubic[]): { path: Path; joints: number[] } {
@@ -124,7 +131,8 @@ function slopeInto(net: Network, t: Target | undefined, dir: 1 | -1): number | u
   return arms.length === 1 ? -arms[0]!.slope * dir : undefined;
 }
 
-export function planRoute(net: Network, terrain: Terrain, draft: Draft): Plan {
+/** `standing` is every building there is before this road is built. */
+export function planRoute(net: Network, terrain: Terrain, draft: Draft, standing: Iterable<Building> = []): Plan {
   const type = ROAD_TYPES[draft.type], half = halfWidth(draft.type);
   const { path: flat, joints } = flatPath(draft.curves);
   const L = flat.length, first = flat.pts[0]!, last = flat.pts[flat.pts.length - 1]!;
@@ -157,6 +165,68 @@ export function planRoute(net: Network, terrain: Terrain, draft: Draft): Plan {
     inner.push({ s: L / 2, y: groundLevel(terrain, m.x, m.z) + draft.midH });
   }
   let yAt = surface(inner);
+  // --- Buildings in the way ---
+  const over: { b: Building; s0: number; s1: number }[] = [], beside: Building[] = [], spans = new Map<Building, PathPoint[]>();
+  for (const b of standing) {
+    const R = Math.hypot(b.w, b.d) / 2 + half + 1;
+    if (b.x < flat.minX - R || b.x > flat.maxX + R || b.z < flat.minZ - R || b.z > flat.maxZ + R) continue;
+    const s = spanOver(b, flat.pts, half);
+    if (s) { over.push({ b, s0: s.s0, s1: s.s1 }); spans.set(b, s.pts); } else if (spanOver(b, flat.pts, half + 1.5)) beside.push(b);
+  }
+  over.sort((p, q) => p.s0 - q.s0);
+  // A road carried on from inside or on top of a building goes on sharing it.
+  const held = new Map<number, Keep['how']>();
+  for (const e of [from, to]) if (e) for (const seg of 'node' in e ? armsOf(net, e.node).map((a) => a.seg) : [net.segs.get(e.seg)!]) for (const k of seg.keep ?? []) held.set(k.id, k.how);
+  const used = new Set([...net.segs.values()].flatMap((s) => (s.keep ?? []).filter((k) => k.how === 'through' && !held.has(k.id)).map((k) => k.id)));
+  const near = (b: Building, y: (s: number) => number) => spans.get(b)!.map((p) => ({ ...p, y: y(p.s) }));
+  const fits = (b: Building, y: (s: number) => number) => !used.has(b.id) && openingFor(b, terrain, near(b, y), draft.type) !== null;
+  const plainY = yAt, plain = over.length ? structureOf({ ...flat, pts: flat.pts.map((p) => ({ ...p, y: plainY(p.s) })) }, terrain) : [], busy = over.filter(({ b }) => blocks(b, near(b, plainY), plain, terrain));
+  const hung: Pin[] = [], choices: Meet[] = [], tops = over.filter(({ b }) => canRest(b));
+  if (busy.length || (draft.meet && draft.meet !== 'clear' && over.length)) {
+    choices.push('clear');
+    if (over.some(({ b }) => fits(b, plainY))) choices.push('through');
+    if (tops.length) choices.push('roof');
+    choices.push('over', 'under');
+  }
+  const meet: Meet = draft.meet && choices.includes(draft.meet) ? draft.meet : choices.includes('through') ? 'through' : 'clear';
+  if (meet === 'roof' || meet === 'over' || meet === 'under') {
+    const up = meet !== 'under', list = meet === 'roof' ? tops : over;
+    const want = list.map(({ b }) => (meet === 'roof' ? restLevel(b, terrain, draft.type) : up ? peakOf(b) + 3.4 : Math.min(b.y, groundOf(b, terrain)) - 10.6));
+    // Neighbours share one level, and so do groups with no room for a ramp between them.
+    interface Group { s0: number; s1: number; all: number[]; y: number }
+    const level = (all: number[]): number => {
+      if (meet !== 'roof') return (up ? Math.max : Math.min)(...all.map((k) => want[k]!));
+      // The roof level that suits most: resting on some, going through taller ones, passing over the rest.
+      let best = -1, out = want[all[0]!]!;
+      for (const y of new Set(all.map((k) => want[k]!))) {
+        const score = all.reduce((n, k) => { const { b } = list[k]!, d = y - want[k]!; return n + (list[k]!.s1 - list[k]!.s0 + 6) * (d > -0.01 && d < 13 ? 1 : d > 0 ? 0.3 : fits(b, () => y) ? 0.2 : 0); }, 0);
+        if (score > best + 0.01) { best = score; out = y; }
+      }
+      return out;
+    };
+    const groups: Group[] = [];
+    list.forEach((o, k) => {
+      let g: Group = { s0: o.s0, s1: o.s1, all: [k], y: want[k]! };
+      for (let last = groups[groups.length - 1]; last && g.s0 - last.s1 < Math.max(40, (Math.abs(g.y - last.y) * 1.5) / (type.maxGrade * 0.85) + 10); last = groups[groups.length - 1]) {
+        groups.pop();
+        const all = [...last.all, ...g.all];
+        g = { s0: last.s0, s1: Math.max(last.s1, g.s1), all, y: level(all) };
+      }
+      groups.push(g);
+    });
+    const pins: Pin[] = [];
+    for (const { s0: a, s1: end, y } of groups) {
+      // Too close to an end for a ramp: that end stays up here, ready to be carried on.
+      const lift = (e: Pin, room: number) => { if (room > Math.max(2, (Math.abs(y - e.y) * 0.5) / type.maxGrade)) return; e.y = y; if (room > 2) hung.push(e); };
+      if (!from) lift(ends[0]!, a);
+      if (!to) lift(ends[1]!, L - end);
+      // Level from a little before the first wall to a little after the last, whatever the ground does beneath.
+      const lo = Math.max(a - 5, 1.5), hi = Math.min(Math.max(end + 5, lo + 1), L - 1.5), n = Math.max(1, Math.ceil((hi - lo) / 10));
+      if (hi > lo) for (let j = 0; j <= n; j++) pins.push({ s: lo + ((hi - lo) * j) / n, y });
+    }
+    inner = [...inner.filter((p) => pins.every((q) => Math.abs(q.s - p.s) > 40)), ...pins].sort((p, q) => p.s - q.s);
+    yAt = surface(inner);
+  }
   const fix: Pin[] = [];
   if (draft.cross === 'join') {
     for (const x of xs) if (Math.abs(yAt(x.s) - x.y) <= 2.5) fix.push({ s: x.s, y: x.y });
@@ -172,7 +242,9 @@ export function planRoute(net: Network, terrain: Terrain, draft: Draft): Plan {
     }
   }
   if (fix.length) {
-    inner = inner.filter((m) => fix.every((f) => Math.abs(f.s - m.s) > 40));
+    // Pins set by buildings stay unless they are right at the crossing.
+    const room = meet === 'clear' || meet === 'through' ? 40 : 12;
+    inner = inner.filter((m) => fix.every((f) => Math.abs(f.s - m.s) > room));
     inner = [...inner, ...fix].sort((a, b) => a.s - b.s);
     yAt = surface(inner);
   }
@@ -193,6 +265,8 @@ export function planRoute(net: Network, terrain: Terrain, draft: Draft): Plan {
   if (path.pts.some((p) => { const h = terrain.heightAt(p.x, p.z); return h < 0.3 && p.y < 2 && p.y > h - 5; })) {
     issues.push({ level: 'block', code: 'water', text: 'This dips into the water. Raise it into a bridge or lower it into a tunnel.' });
   }
+
+  if (hung.length) issues.push({ level: 'warn', code: 'hung', text: `No room for a ramp here, so ${hung.length > 1 ? 'both ends stay' : hung[0] === ends[0] ? 'the start stays' : 'the end stays'} ${meet === 'under' ? 'below ground' : 'up in the air'}. Carry on from there, or draw it longer.` });
 
   // --- Crossings ---
   for (const x of xs) {
@@ -288,10 +362,25 @@ export function planRoute(net: Network, terrain: Terrain, draft: Draft): Plan {
 
   const forced = xs.filter((x) => x.action === 'over').map((x) => ({ s: x.s, r: 20 }));
   const structure = structureOf(path, terrain, forced, xs.filter((x) => x.action === 'under' && terrain.heightAt(x.x, x.z) - yAt(x.s) > TUNNEL_AT).map((x) => x.s));
-  const cost = structure.reduce((c, i) => c + (i.s1 - i.s0) * type.cost * COST_FACTOR[i.kind], 0);
+  let cost = structure.reduce((c, i) => c + (i.s1 - i.s0) * type.cost * COST_FACTOR[i.kind], 0);
+  const met: Met[] = [];
+  for (const { b, s0: a, s1: z } of over) {
+    // A cliff of a road is rounded off a little when it is built, so allow for that rather than promise too much.
+    const pts = near(b, yAt).filter((p) => p.s >= s0 - 1 && p.s <= s1 + 1).flatMap((p) => (steep > 0.4 ? [p, { ...p, y: yAt(Math.max(0, p.s - 8)) }, { ...p, y: yAt(Math.min(L, p.s + 8)) }] : [p])), keep = held.get(b.id);
+    if (!pts.length) continue;
+    const wide = 2 * half * Math.min(z - a, Math.hypot(b.w, b.d));
+    if ((meet === 'roof' || keep === 'roof') && restFor(b, terrain, pts, draft.type)) { met.push({ building: b, how: 'roof' }); cost += wide * 6000; }
+    else if (!blocks(b, pts, structure, terrain)) { if (choices.length) met.push({ building: b, how: pts[0]!.y > b.y ? 'over' : 'under' }); }
+    else if ((meet === 'through' || meet === 'roof' || keep === 'through') && fits(b, yAt)) { met.push({ building: b, how: 'through' }); cost += wide * HEADROOM * 9000; }
+    else { met.push({ building: b, how: 'clear' }); cost += valueOf(b) * 1.2; }
+  }
+  // The walls of a cutting need a little more room than the road itself.
+  const dug = (b: Building) => spanOver(b, path.pts, half + 1.5)!.pts.some((p) => p.s >= s0 - 1 && p.s <= s1 + 1 && kindAt(structure, p.s) === 'open' && terrain.heightAt(p.x, p.z) - p.y > 0.9);
+  for (const m of met) if ((m.how === 'under' || m.how === 'over') && dug(m.building)) { m.how = 'clear'; cost += valueOf(m.building) * 1.2; }
+  for (const b of beside) if (dug(b)) { met.push({ building: b, how: 'clear' }); cost += valueOf(b) * 1.2; }
   return {
     ok: !issues.some((i) => i.level === 'block'), draft, issues, path, length: s1 - s0, cost, minRadius: rad, maxSlope: steep,
-    structure, crossings: xs, s0, s1, from, to, joints,
+    structure, crossings: xs, s0, s1, from, to, joints, met, meet, choices,
   };
 }
 
@@ -343,7 +432,7 @@ export function commit(net: Network, plan: Plan): Network {
     return n;
   };
 
-  const { path, s0, s1, draft } = plan;
+  const { path, s0, s1, draft } = plan, keep: Keep[] = plan.met.flatMap((m) => (m.how === 'through' || m.how === 'roof' ? [{ id: m.building.id, how: m.how }] : []));
   const stops: { s: number; node: NetNode }[] = [{ s: s0, node: plan.from ? nodeFor(plan.from) : addNode(chainAt(path, s0)) }];
   const mids = plan.crossings.filter((x) => x.action === 'join' && x.s > s0 + 1e-6 && x.s < s1 - 1e-6).map((x) => ({ s: x.s, node: nodeFor(x.target) }));
   stops.push(...mids);
@@ -373,7 +462,7 @@ export function commit(net: Network, plan: Plan): Network {
     const n = Math.max(2, Math.ceil((q.s - p.s) / 6));
     const ys = Array.from({ length: n + 1 }, (_, j) => chainAt(path, p.s + ((q.s - p.s) * j) / n).y);
     segs.set(next, {
-      id: next++, mode: 'road', type: draft.type, bridge: draft.bridge, a: p.node.id, b: q.node.id,
+      id: next++, mode: 'road', type: draft.type, bridge: draft.bridge, a: p.node.id, b: q.node.id, ...(keep.length && { keep }),
       c: pinEnds(sub, p.node, q.node), ys: pinYs(ys, p.node.y, q.node.y),
     });
   }

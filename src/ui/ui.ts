@@ -8,7 +8,8 @@ import { lightFor } from '../sim/lanes';
 import { TOWN, VILLAGES, type Building } from '../sim/town';
 import { VEHICLES, type Level, type Vehicle } from '../sim/traffic';
 import { PIECES, type PieceSpec } from '../sim/pieces';
-import type { CrossMode } from '../sim/plan';
+import type { CrossMode, Plan } from '../sim/plan';
+import type { Meet } from '../sim/meet';
 import type { Quality } from '../render/view';
 import './style.css';
 
@@ -46,6 +47,7 @@ export const money = (n: number) => rupee.format(n);
 const metres = (n: number) => (n >= 1000 ? `${(n / 1000).toFixed(2)} km` : `${Math.round(n)} m`);
 const signed = (n: number) => `${n > 0.05 ? '+' : n < -0.05 ? '−' : ''}${Math.abs(n) >= 100 ? Math.abs(n).toFixed(0) : Math.abs(n).toFixed(1).replace(/\.0$/, '')} m`;
 
+const MEETS: readonly (readonly [Meet, string])[] = [['clear', 'Clear'], ['through', 'Through'], ['roof', 'On roof'], ['over', 'Over'], ['under', 'Under']];
 const KINDS = Object.values(ROAD_TYPES).filter((t) => t.id === t.kind);
 /** Small picture of a road seen from above. */
 function cut(t: RoadType): HTMLElement {
@@ -206,7 +208,7 @@ export class UI {
     this.flowBtn.setAttribute('aria-pressed', String(a.overlay));
     const jn = a.junction === null ? null : a.game.net.nodes.get(a.junction);
     const issue = p?.issues.find((i) => i.level === 'block') ?? p?.issues[0];
-    const key = JSON.stringify([a.mode, d.type, d.shape, d.snapping, d.merge, d.canMerge, d.active, d.sel, d.cross, d.bridge, d.midAuto, d.isBent, d.canBend, a.shelf, a.piece && [a.piece.spec.id, a.piece.why, a.piece.on, a.piece.roads.length, Math.round(a.piece.cost / 1e5)], p && [p.length.toFixed(0), p.cost.toFixed(0), p.minRadius.toFixed(0), p.maxSlope.toFixed(3), issue?.text, p.crossings.length, p.structure.some((i) => i.kind === 'bridge'), a.lost], sel.map((s) => s.id + s.bridge + s.type), jn && [jn.id, jn.ctl, this.fromArm, this.turnsOpen, a.arms(jn.id)?.arms.map((q) => q.arm.seg.id)], a.watched?.id, a.following, a.overlay, a.level]);
+    const key = JSON.stringify([a.mode, d.type, d.shape, d.snapping, d.merge, d.canMerge, d.active, d.sel, d.cross, d.bridge, d.midAuto, d.isBent, d.canBend, a.shelf, a.piece && [a.piece.spec.id, a.piece.why, a.piece.on, a.piece.roads.length, Math.round(a.piece.cost / 1e5)], p && [p.length.toFixed(0), p.cost.toFixed(0), p.minRadius.toFixed(0), p.maxSlope.toFixed(3), issue?.text, p.crossings.length, p.structure.some((i) => i.kind === 'bridge'), a.lost, p.meet, p.choices, p.met.map((m) => m.how)], sel.map((s) => s.id + s.bridge + s.type), jn && [jn.id, jn.ctl, this.fromArm, this.turnsOpen, a.arms(jn.id)?.arms.map((q) => q.arm.seg.id)], a.watched?.id, a.following, a.overlay, a.level]);
     if (key === this.key) return;
     this.key = key;
     this.panel.hidden = false;
@@ -259,7 +261,8 @@ export class UI {
     rows.push(h('div', { class: 'stats' }, stat(metres(p.length), 'Length'), stat(money(p.cost), 'Cost'),
       stat(p.minRadius > 5000 ? 'Straight' : `${Math.round(p.minRadius)} m`, 'Tightest curve', has('radius') ? 'bad' : ''), stat(`${(p.maxSlope * 100).toFixed(1)}%`, 'Steepest', has('steep') ? 'warn' : '')));
     if (issue) rows.push(h('div', { class: `note ${issue.level === 'block' ? 'bad' : 'warn'}` }, issue.text));
-    else if (a.lost) rows.push(h('div', { class: 'note' }, `Replaces ${a.lost} building${a.lost > 1 ? 's' : ''}. Undo brings ${a.lost > 1 ? 'them' : 'it'} back.`));
+    if (p.met.length && issue?.level !== 'block') rows.push(h('div', { class: 'note' }, this.meeting(p)));
+    if (p.choices.length) rows.push(this.choices<Meet>('Buildings', MEETS.filter(([m]) => p.choices.includes(m)), p.meet, (m) => d.setMeet(m)));
     if (p.crossings.length || d.cross !== 'join') rows.push(this.choices<CrossMode>('Roads crossed', [['join', 'Join'], ['over', 'Fly over'], ['under', 'Go under']], d.cross, (c) => d.setCross(c)));
     if (d.canMerge) rows.push(this.choices<string>('Joins as', [['cross', 'Junction'], ['merge', 'Merging lane']], d.merge ? 'merge' : 'cross', (v) => { d.merge = v === 'merge'; this.refresh(); }));
     const name = d.sel === 'm' ? 'Middle' : d.sel === 'a' ? 'Start' : 'End', cur = d.height();
@@ -270,6 +273,13 @@ export class UI {
       d.canBend ? (d.isBent ? h('button', { class: 'no', click: () => d.straighten() }, 'Straighten') : null) : h('button', { class: 'no', click: () => d.simplify() }, 'One curve'),
       h('button', { class: 'go', disabled: !p.ok, click: () => a.build() }, d.replacing ? 'Rebuild road' : `Build ${t.name.toLowerCase()}`)));
     return rows;
+  }
+  /** One line on what happens to the buildings in a road's way. */
+  private meeting(p: Plan): string {
+    const n = (k: Meet) => p.met.filter((m) => m.how === k).length, some = (c: number) => `${c} building${c > 1 ? 's' : ''}`;
+    const kept = ([['through', 'Goes through'], ['roof', 'Rests on'], ['over', 'Passes over'], ['under', 'Passes under']] as const).filter(([k]) => n(k)).map(([k, t], i) => `${i ? t.toLowerCase() : t} ${some(n(k))}`).join(', ');
+    const lost = n('clear');
+    return `${kept ? `${kept}. ` : ''}${lost ? `Removes ${some(lost)}${kept && (p.meet === 'through' || p.meet === 'roof') ? (p.meet === 'roof' ? ' that cannot hold it' : ' too small for that') : ''}. Undo brings ${lost > 1 ? 'them' : 'it'} back.` : ''}`.trim();
   }
   private pickedRows(): HTMLElement[] {
     const a = this.app, s = a.selected, one = s.length === 1 ? s[0]! : null, len = s.reduce((n, x) => n + pathOf(x).length, 0);

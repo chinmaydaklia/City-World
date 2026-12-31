@@ -212,7 +212,7 @@ export class App {
     if (!this.piece) this.view.preview.plan(p ? [p] : []);
     if (this.draw.edge && !this.atEdge) this.ui.toast('City edge. Roads can run right up to this line.');
     this.atEdge = this.draw.edge;
-    this.lost = p && this.held === null ? this.countLost([p]) : 0;
+    this.lost = p?.met.filter((m) => m.how === 'clear').length ?? 0;
     this.ui.refresh();
   }
 

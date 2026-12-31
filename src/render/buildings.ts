@@ -95,13 +95,7 @@ export class Buildings {
     }
     this.sync();
   }
-  /** Level the plot is built up to: the highest ground beneath it, within reason. */
-  private ground(b: Building): number {
-    const t = this.game.terrain, c = Math.cos(b.rot), s = Math.sin(b.rot);
-    let y = b.y;
-    for (const u of [-0.6, 0, 0.6]) for (const v of [-0.6, 0, 0.6]) y = Math.max(y, t.heightAt(b.x + u * b.w * c + v * b.d * s, b.z - u * b.w * s + v * b.d * c));
-    return Math.min(y, b.y + 3);
-  }
+  private design(b: Building, m: Mesh, f: Mesh | null): void { if (!this.game.gone.has(b.id)) design(b, this.game.terrain, m, f, this.game.shapes.get(b.id)); }
   private put(c: Chunk, m: Mesh): THREE.Mesh | null {
     if (m.empty) return null;
     const o = new THREE.Mesh(m.build(c.x, c.z), this.mat);
@@ -112,13 +106,13 @@ export class Buildings {
   }
   private make(c: Chunk, detailed: boolean, rough = false): THREE.Mesh | null {
     const m = new Mesh(rough);
-    for (const b of c.list) if (!this.game.gone.has(b.id)) design(b, this.ground(b), m, detailed ? m : null);
+    for (const b of c.list) this.design(b, m, detailed ? m : null);
     return this.put(c, m);
   }
   private drop(o: THREE.Mesh | null): null { o?.removeFromParent(); o?.geometry.dispose(); return null; }
   sync(): void {
     for (const c of this.chunks.values()) {
-      const key = c.list.filter((b) => this.game.gone.has(b.id)).map((b) => b.id).join();
+      const key = c.list.map((b) => { const sh = this.game.shapes.get(b.id); return this.game.gone.has(b.id) ? `${b.id}` : sh ? `${b.id}${JSON.stringify(sh)}` : ''; }).join('');
       if (key === c.key) continue;
       c.key = key;
       if (this.job?.c === c) this.job = null;
@@ -147,7 +141,7 @@ export class Buildings {
     this.busy = next !== null;
     if (!next) { this.job = null; return; }
     const j = (this.job ??= { c: next, m: new Mesh(), i: 0 });
-    while (j.i < j.c.list.length && performance.now() < end) { const b = j.c.list[j.i++]!; if (!this.game.gone.has(b.id)) design(b, this.ground(b), j.m, j.m); }
+    while (j.i < j.c.list.length && performance.now() < end) { const b = j.c.list[j.i++]!; this.design(b, j.m, j.m); }
     if (j.i < j.c.list.length) return;
     j.c.near = this.put(j.c, j.m);
     if (j.c.near) j.c.far!.visible = false;

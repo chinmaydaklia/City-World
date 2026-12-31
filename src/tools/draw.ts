@@ -4,6 +4,7 @@ import type { V3 } from '../render/geo';
 import { bend, dist, fitFreehand, straight, tangentArc, type Cubic, type P2 } from '../sim/curve';
 import { armsOf, nearestOnPath, pathAt, pathOf, type Segment } from '../sim/network';
 import { chainAt, type CrossMode, type Draft, type EndSnap, type Plan } from '../sim/plan';
+import type { Meet } from '../sim/meet';
 import { groundLevel } from '../sim/profile';
 import { inside, ROAD_EDGE } from '../sim/terrain';
 import { halfWidth, type BridgeStyle, type RoadTypeId } from '../sim/roadTypes';
@@ -11,7 +12,7 @@ import { halfWidth, type BridgeStyle, type RoadTypeId } from '../sim/roadTypes';
 export type HandleId = 'a' | 'm' | 'b';
 export type Shape = 'line' | 'free';
 interface End { p: P2; snap?: EndSnap; h: number }
-interface State { a: End; b: End | null; mid: P2 | null; midH: number | null; free: Cubic[] | null; cross: CrossMode; bridge: BridgeStyle; replace?: number }
+interface State { a: End; b: End | null; mid: P2 | null; midH: number | null; free: Cubic[] | null; cross: CrossMode; bridge: BridgeStyle; replace?: number; meet?: Meet }
 export interface Guide { from: V3; to: V3 }
 
 /** A curve lies within its four points, so holding those inside the city holds the whole road inside. */
@@ -179,7 +180,7 @@ export class DrawTool {
     const end = (id: number, p: V3): End => (net.nodes.has(id) ? { p: { x: p.x, z: p.z }, snap: { kind: 'node', id }, h: 0 } : { p: { x: p.x, z: p.z }, h: Math.round((p.y - groundLevel(t, p.x, p.z)) * 10) / 10 });
     this.type = seg.type;
     const m = pathAt(path, path.length / 2), h = m.y - groundLevel(t, m.x, m.z);
-    this.st = { a: end(seg.a, path.pts[0]!), b: end(seg.b, path.pts[path.pts.length - 1]!), mid: null, midH: Math.abs(h) > 2 ? Math.round(h * 10) / 10 : null, free: [seg.c], cross: 'join', bridge: seg.bridge, replace: seg.id };
+    this.st = { a: end(seg.a, path.pts[0]!), b: end(seg.b, path.pts[path.pts.length - 1]!), mid: null, midH: Math.abs(h) > 2 ? Math.round(h * 10) / 10 : null, free: [seg.c], cross: 'join', bridge: seg.bridge, replace: seg.id, meet: seg.keep?.some((k) => k.how === 'roof') ? 'roof' : seg.keep?.length ? 'through' : 'clear' };
     this.sel = 'm';
     this.update();
     // A road that passed over or under others is meant to go on doing so.
@@ -210,7 +211,7 @@ export class DrawTool {
     if (!s?.b || dist(s.a.p, s.b.p) < 0.5) this.plan = null;
     else {
       const e = (x: End) => ({ h: x.h, ...(x.snap ? { snap: x.snap } : {}) });
-      const d: Draft = { type: this.type, bridge: s.bridge, curves: this.curves(), start: e(s.a), end: e(s.b), midH: s.midH, cross: s.cross };
+      const d: Draft = { type: this.type, bridge: s.bridge, curves: this.curves(), start: e(s.a), end: e(s.b), midH: s.midH, cross: s.cross, ...(s.meet && { meet: s.meet }) };
       this.plan = this.game.plan(d, s.replace);
     }
     this.canMerge = !!this.plan && this.game.canMerge(this.plan, s?.replace);
@@ -252,6 +253,14 @@ export class DrawTool {
   }
   clearMid(): void { if (this.st) { this.st.midH = null; this.update(); } }
   setCross(c: CrossMode): void { if (this.st) { this.st.cross = c; if (c !== 'join') this.st.midH = null; this.update(); } }
+  /** Going over or under buildings means doing the same with roads between them, unless the player then says otherwise. */
+  setMeet(m: Meet): void {
+    const s = this.st, level = (x?: Meet) => x === undefined || x === 'clear' || x === 'through';
+    if (!s) return;
+    if (!level(m)) { s.midH = null; s.cross = m === 'under' ? 'under' : 'over'; } else if (!level(s.meet)) s.cross = 'join';
+    s.meet = m;
+    this.update();
+  }
   setBridge(b: BridgeStyle): void { if (this.st) { this.st.bridge = b; this.update(); } }
   setType(t: RoadTypeId): void { this.type = t; if (this.st) this.update(); }
 

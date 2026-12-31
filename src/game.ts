@@ -1,9 +1,10 @@
 import { demolish, emptyNetwork, pathOf, restyle, setControl, type Network } from './sim/network';
 import { commit, mergeable, planRoute, type Draft, type Plan } from './sim/plan';
 import { structures, troughs, type Interval, type Span } from './sim/profile';
-import { reserveNetwork, type Space } from './sim/space';
+import { shapesOf, type Shape } from './sim/meet';
+import { reserveNetwork, Space } from './sim/space';
 import { Terrain } from './sim/terrain';
-import { displaced, starterNetwork, townBuildings, type Building } from './sim/town';
+import { displaced, standingSpace, starterNetwork, townBuildings, type Building } from './sim/town';
 import { Traffic } from './sim/traffic';
 import { History } from './sim/history';
 import type { Control } from './sim/junction';
@@ -21,6 +22,11 @@ export class Game {
   troughs!: ReadonlyMap<number, Span[]>;
   space!: Space;
   gone = new Set<number>();
+  /** Buildings changed to share their land with a road. */
+  shapes: ReadonlyMap<number, Shape> = new Map();
+  /** Space taken by buildings that are standing, for pillars, lamps and trees to keep clear of. */
+  standing = new Space();
+  private byId = new Map<number, Building>();
   readonly traffic: Traffic;
   private readonly listeners: ((dirty: Box[]) => void)[] = [];
 
@@ -28,6 +34,7 @@ export class Game {
     this.terrain = new Terrain(seed);
     const starter = starterNetwork(this.terrain);
     this.buildings = townBuildings(this.terrain, starter);
+    this.byId = new Map(this.buildings.map((b) => [b.id, b]));
     this.history = new History(net ?? starter);
     this.derive();
     this.traffic = new Traffic(this.net, this.buildings, this.gone, seed);
@@ -42,7 +49,16 @@ export class Game {
     this.structures = structures(this.net, this.terrain);
     this.troughs = troughs(this.net, this.structures, this.terrain);
     this.space = reserveNetwork(this.net, this.structures, this.terrain);
-    this.gone = displaced(this.buildings, this.space);
+    ({ gone: this.gone, shapes: this.shapes } = this.settle(this.net, this.space));
+    this.standing = standingSpace(this.buildings.filter((b) => !this.gone.has(b.id)), this.shapes, this.terrain);
+  }
+  /** Which buildings give way to roads, and which are shaped round them. */
+  private settle(net: Network, space: Space): { gone: Set<number>; shapes: Map<number, Shape> } {
+    const shapes = shapesOf(net.segs.values(), (s) => pathOf(s).pts, this.byId, this.terrain);
+    const spared = (road: number, id: number) => { const sh = shapes.get(id); return !!sh && !!net.segs.get(road)?.keep?.some((k) => k.id === id && (k.how === 'through' ? sh.open : sh.rest)); };
+    const gone = displaced(this.buildings, space, shapes.size ? spared : undefined);
+    for (const id of gone) shapes.delete(id);
+    return { gone, shapes };
   }
   private changed(before: Network): void {
     this.derive();
@@ -67,7 +83,15 @@ export class Game {
 
   /** `replace` is a road being reshaped: it is taken out first, in the same undo step. */
   without(replace?: number): Network { return replace === undefined ? this.net : demolish(this.net, [replace]); }
-  plan(d: Draft, replace?: number): Plan { return planRoute(this.baseFor(replace), this.terrain, d); }
+  plan(d: Draft, replace?: number): Plan { 
+    const base = this.baseFor(replace);
+    if (this.stand?.net !== base) {
+      const gone = base === this.net ? this.gone : this.settle(base, reserveNetwork(base, structures(base, this.terrain), this.terrain)).gone;
+      this.stand = { net: base, list: this.buildings.filter((b) => !gone.has(b.id)) };
+    }
+    return planRoute(base, this.terrain, d, this.stand.list);
+  }
+  private stand: { net: Network; list: Building[] } | null = null;
   private base: { net: Network; id: number; value: Network } | null = null;
   private baseFor(replace?: number): Network {
     if (replace === undefined) return this.net;

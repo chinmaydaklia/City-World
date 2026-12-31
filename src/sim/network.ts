@@ -1,3 +1,4 @@
+import type { Keep } from './meet';
 import { Arc, evalC, minRadius, tangentC, type Cubic, type P2, type P3 } from './curve';
 import type { Control } from './junction';
 import { kindOf, type BridgeStyle, type RoadTypeId } from './roadTypes';
@@ -15,6 +16,8 @@ export interface Segment {
   /** Surface heights at equal steps of arc length from a to b. */
   readonly ys: readonly number[];
   readonly bridge: BridgeStyle;
+  /** Buildings this road passes through or rests on. */
+  readonly keep?: readonly Keep[];
 }
 
 /** Never mutated after it is built, so undo can simply keep old ones. */

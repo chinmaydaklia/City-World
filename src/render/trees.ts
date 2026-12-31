@@ -66,7 +66,7 @@ export class Trees {
     this.busy = true;
   }
   private plant(tx: number, tz: number, old?: Tile): Tile {
-    const { terrain, space, net, structures, seed } = this.game, r = rng(((tx * 73856093) ^ (tz * 19349663) ^ seed) >>> 0);
+    const { terrain, space, standing, net, structures, seed } = this.game, r = rng(((tx * 73856093) ^ (tz * 19349663) ^ seed) >>> 0);
     const spots: [number, number, number, number, number][] = [];
     for (let i = 0; i < 400; i++) {
       const x = tx + r() * TILE, z = tz + r() * TILE, a = r(), size = 0.85 + r() * 0.75, tint = r();
@@ -89,9 +89,9 @@ export class Trees {
         if (kindAt(iv, s) !== 'open') continue;
         for (const o of [-halfWidth(seg.type) + 0.9, halfWidth(seg.type) - 0.9]) {
           const x = q.x - q.tz * o, z = q.z + q.tx * o;
-          if (x >= tx && x < tx + TILE && z >= tz && z < tz + TILE && !space.hit(x, z, 0.2, q.y + 0.5, q.y + 7, seg.id)) spots.push([x, q.y, z, 0.72 + ((k * 7) % 5) * 0.03, 0.4]);
+          if (x >= tx && x < tx + TILE && z >= tz && z < tz + TILE && !space.hit(x, z, 0.2, q.y + 0.5, q.y + 7, seg.id) && !standing.hit(x, z, 0.8, q.y + 0.5, q.y + 7)) spots.push([x, q.y, z, 0.72 + ((k * 7) % 5) * 0.03, 0.4]);
         }
-        if (t.median) { const x = q.x, z = q.z; if (x >= tx && x < tx + TILE && z >= tz && z < tz + TILE && !space.hit(x, z, 0.2, q.y + 0.5, q.y + 4, seg.id)) spots.push([x, q.y - 0.3, z, 0.4, 0.8]); }
+        if (t.median) { const x = q.x, z = q.z; if (x >= tx && x < tx + TILE && z >= tz && z < tz + TILE && !space.hit(x, z, 0.2, q.y + 0.5, q.y + 4, seg.id) && !standing.hit(x, z, 0.8, q.y + 0.5, q.y + 7)) spots.push([x, q.y - 0.3, z, 0.4, 0.8]); }
       }
     }
     if (old) this.drop(old);

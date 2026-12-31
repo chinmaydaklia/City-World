@@ -1,5 +1,7 @@
-import { rng } from '../sim/terrain';
+import { rng, type Terrain } from '../sim/terrain';
 import type { Building } from '../sim/town';
+import { groundOf, topOf, type Opening, type Shape } from '../sim/meet';
+import { aroundRoad, passage, supports, upperFloor } from './shared';
 import { bow, chamfer, ell, ellipse, F, FLOOR, grow, notch, poly, rect, rounded, turn, you, type Mesh, type Poly, type Pt } from './shapes';
 
 const WALLS = [0xc4b496, 0xb59a76, 0xcfc6b2, 0x9f998b, 0xc29c6e, 0xa9705a, 0xc9b78f, 0x8f9c9b, 0xd0ae76, 0xb1b3aa, 0xbf9480, 0x9dac9a, 0xb7a6a0];
@@ -12,7 +14,7 @@ const DECK = [0x9a948a, 0xa89a86, 0x8b8c8a, 0xa8735a, 0xb0aba0, 0x7f8a88, 0x9c8a
 const SLAB = 0xb8b1a3, TANK = 0x24282a, STEEL = 0xb9bfc1, PAVE = 0xb1a897, GREEN = 0x5d7038, LAWN = 0x687a40;
 
 /** Everything a designer below needs: main shape goes in `m`, close-up detail in `f` when it is wanted. */
-interface Site { m: Mesh; f: Mesh | null; r: () => number; w: number; d: number; /** Ground floor level and roof level. */ g: number; top: number; /** Colour of the flat roof. */ deck: number; pick: <T>(a: readonly T[]) => T }
+interface Site { m: Mesh; f: Mesh | null; r: () => number; w: number; d: number; /** Ground floor level and roof level. */ g: number; top: number; /** Where walls start, and whether that is above a road. */ b: number; up: boolean; /** Colour of the flat roof. */ deck: number; pick: <T>(a: readonly T[]) => T }
 
 function roofKit(s: Site, q: Poly, y: number, w: number, d: number): void {
   const { f, r } = s;
@@ -43,18 +45,16 @@ function balcony(f: Mesh, q: Poly, y: number, col: number, solid: boolean): void
 }
 
 function entrance(s: Site, z: number, w: number, col: number): void {
-  if (!s.f) return;
+  if (!s.f || s.up) return;
   s.f.prism(rounded(w, 3, 1, 3, 0, z + 1.2), s.g + 3.3, s.g + 3.65, col, F.plain, SLAB);
   for (const k of [-1, 1]) s.f.drum(k * (w / 2 - 0.7), z + 2.1, s.g - 0.6, s.g + 3.3, 0.2, SLAB);
 }
 
 function tower(s: Site): void {
   const { m, f, r, w, d, g, top, pick } = s, H = top - g, glass = pick(GLASS), style = Math.floor(r() * 6);
-  // Podium with shops, a cornice and planting on its roof.
-  const pod = r() < 0.5 ? rounded(w * 1.22, d * 1.18, 5) : chamfer(w * 1.22, d * 1.18, 3), py = g + FLOOR * 2.6;
-  m.prism(pod, -1, py, pick(WALLS), F.shop, GREEN, g);
-  m.band(pod, py - 0.6, py + 0.5, 0.45, SLAB, -0.4, false);
-  entrance(s, d * 0.59, 8, pick(ACCENT));
+  // Podium with shops, a cornice and planting on its roof. Above a road the tower rises straight from the slab instead.
+  const pod = r() < 0.5 ? rounded(w * 1.22, d * 1.18, 5) : chamfer(w * 1.22, d * 1.18, 3), py = s.up ? g : g + FLOOR * 2.6, stone = pick(WALLS), sign = pick(ACCENT);
+  if (!s.up) { m.prism(pod, -1, py, stone, F.shop, GREEN, g); m.band(pod, py - 0.6, py + 0.5, 0.45, SLAB, -0.4, false); entrance(s, d * 0.59, 8, sign); }
   const spire = (y: number, h: number) => { m.drum(0, 0, y, y + h * 0.4, 0.55, STEEL, 0.4); m.drum(0, 0, y + h * 0.4, y + h, 0.3, STEEL, 0.05); };
   const slabs = (q: (y: number) => Poly, y0: number, y1: number, every: number, out: number) => { for (let y = y0 + every; y < y1 - 1; y += every) (every > 8 ? m : f)?.band(q(y), y - 0.22, y + 0.22, out, SLAB, 0, true); };
   if (style === 0) {
@@ -106,26 +106,26 @@ function office(s: Site): void {
   const { m, f, r, w, d, g, top, pick } = s, style = Math.floor(r() * 5), glass = pick(GLASS), wall = pick(WALLS);
   if (style === 0) {
     const q = bow(w, d, d * 0.24);
-    m.prism(q, -1, top, glass, F.glass, s.deck, g);
+    m.prism(q, s.b, top, glass, F.glass, s.deck, g);
     for (let y = g + FLOOR; y < top; y += FLOOR * 2) m.band(q, y - 0.2, y + 0.2, 0.55, SLAB);
-    m.box(-w * 0.5 + 2.4, -d * 0.1, -1, top + 3.5, 5, d * 0.7, wall); roofKit(s, q, top, w * 0.7, d * 0.6);
+    m.box(-w * 0.5 + 2.4, -d * 0.1, s.b, top + 3.5, 5, d * 0.7, wall); roofKit(s, q, top, w * 0.7, d * 0.6);
   } else if (style === 1) {
     const q = ell(w, d, w * 0.42, d * 0.5);
-    m.prism(q, -1, top, wall, F.ribbon, s.deck, g); m.band(q, top - 0.4, top + 0.5, 0.5, SLAB, -0.3);
+    m.prism(q, s.b, top, wall, F.ribbon, s.deck, g); m.band(q, top - 0.4, top + 0.5, 0.5, SLAB, -0.3);
     const b = rounded(w * 0.5, d * 0.42, 3, 3, w * 0.22, d * 0.24), low = g + Math.max(FLOOR * 2, (top - g) * 0.45);
-    m.prism(b, -1, low, glass, F.glass, GREEN, g); m.band(b, low - 0.3, low + 0.6, 0.35, SLAB, -0.3); roofKit(s, q, top, w * 0.3, d * 0.3);
+    m.prism(b, s.b, low, glass, F.glass, GREEN, g); m.band(b, low - 0.3, low + 0.6, 0.35, SLAB, -0.3); roofKit(s, q, top, w * 0.3, d * 0.3);
   } else if (style === 2) {
     // Terraces planted on every step.
     const n = 3, step = (top - g) / n;
-    for (let i = 0; i < n; i++) { const q = rounded(w * (1 - i * 0.13), d * (1 - i * 0.2), 2.5, 3, 0, -d * i * 0.1), y0 = i ? g + step * i : -1, y1 = g + step * (i + 1); m.prism(q, y0, y1, i % 2 ? glass : wall, F.ribbon, i < n - 1 ? GREEN : s.deck, g); m.band(q, y1 - 0.4, y1 + 0.7, 0.3, SLAB, -0.35); if (i === n - 1) roofKit(s, q, y1, w * 0.4, d * 0.3); }
+    for (let i = 0; i < n; i++) { const q = rounded(w * (1 - i * 0.13), d * (1 - i * 0.2), 2.5, 3, 0, -d * i * 0.1), y0 = i ? g + step * i : s.b, y1 = g + step * (i + 1); m.prism(q, y0, y1, i % 2 ? glass : wall, F.ribbon, i < n - 1 ? GREEN : s.deck, g); m.band(q, y1 - 0.4, y1 + 0.7, 0.3, SLAB, -0.35); if (i === n - 1) roofKit(s, q, y1, w * 0.4, d * 0.3); }
   } else if (style === 3) {
     const q = rounded(w, d, Math.min(w, d) * 0.3);
-    m.prism(q, -1, top, wall, F.ribbon, s.deck, g);
+    m.prism(q, s.b, top, wall, F.ribbon, s.deck, g);
     for (let y = g + FLOOR; y < top + 1; y += FLOOR) m.band(q, y - 0.42, y + 0.32, 0.4, 0xc6bfb0); roofKit(s, q, top, w * 0.6, d * 0.6);
   } else {
     // Sun-shading fins in front of glass.
     const q = chamfer(w, d, 1.6), fin = pick(ACCENT);
-    m.prism(q, -1, top, glass, F.glass, s.deck, g); m.band(q, top - 0.7, top + 0.8, 0.9, SLAB, -0.35); m.band(q, g + FLOOR * 1.25, g + FLOOR * 1.45, 0.9, SLAB);
+    m.prism(q, s.b, top, glass, F.glass, s.deck, g); m.band(q, top - 0.7, top + 0.8, 0.9, SLAB, -0.35); m.band(q, g + FLOOR * 1.25, g + FLOOR * 1.45, 0.9, SLAB);
     if (f) { const n = Math.floor(w / 1.9); for (let i = 1; i < n; i++) for (const k of [-1, 1]) f.box((i / n - 0.5) * w, k * (d / 2 + 0.35), g + FLOOR * 1.45, top - 0.7, 0.16, 0.7, i % 5 ? 0xd8d3c7 : fin); }
     roofKit(s, q, top, w * 0.7, d * 0.7);
   }
@@ -135,10 +135,10 @@ function office(s: Site): void {
 function flats(s: Site): void {
   const { m, f, r, w, d, g, top, pick } = s, style = Math.floor(r() * 4), wall = pick(WALLS), accent = r() < 0.6 ? pick(ACCENT) : pick(WALLS), solid = r() < 0.5, floors = Math.round((top - g) / FLOOR);
   const q = style === 0 ? notch(w, d, w * 0.24, 1.8) : style === 1 ? you(w, d, w * 0.36, d * 0.55) : style === 2 ? rounded(w, d, 2.6, 3) : ell(w, d, w * 0.55, d * 0.6);
-  m.prism(q, -1, top, wall, F.flats, s.deck, g);
+  m.prism(q, s.b, top, wall, F.flats, s.deck, g);
   m.band(q, g - 0.1, g + 0.35, 0.12, 0x9c9486, 0, false); m.band(q, top - 0.25, top + 0.15, 0.55, SLAB, -0.2);
-  if (style === 0) { m.box(0, d / 2 - 1.5, -1, top + 3, w * 0.2, 1.2, accent); if (f) for (let i = 1; i < floors; i++) f.box(0, d / 2 - 0.88, g + i * FLOOR + 0.6, g + i * FLOOR + 2.4, 1.3, 0.08, 0x7f99a2, F.metal); }
-  else m.box(style === 1 ? 0 : w * 0.2, style === 1 ? -d / 2 + d * 0.55 : style === 2 ? d / 2 : -d / 2 + d * 0.6, -1, top + 2.6, 3, 1, accent);
+  if (style === 0) { m.box(0, d / 2 - 1.5, s.b, top + 3, w * 0.2, 1.2, accent); if (f) for (let i = 1; i < floors; i++) f.box(0, d / 2 - 0.88, g + i * FLOOR + 0.6, g + i * FLOOR + 2.4, 1.3, 0.08, 0x7f99a2, F.metal); }
+  else m.box(style === 1 ? 0 : w * 0.2, style === 1 ? -d / 2 + d * 0.55 : style === 2 ? d / 2 : -d / 2 + d * 0.6, s.b, top + 2.6, 3, 1, accent);
   const spots: [number, number, number][] = style === 0 ? [[-w * 0.31, d / 2, w * 0.27], [w * 0.31, d / 2, w * 0.27]] : style === 1 ? [[-w * 0.32, d / 2, w * 0.26], [w * 0.32, d / 2, w * 0.26]] : style === 2 ? [[-w * 0.27, d / 2, w * 0.32], [w * 0.36, d / 2, w * 0.18]] : [[-w * 0.24, d / 2, w * 0.36]];
   const curved = r() < 0.45;
   for (let i = 1; i < floors; i++) for (const [x, z, bw] of spots) {
@@ -156,17 +156,20 @@ function flats(s: Site): void {
 function shop(s: Site): void {
   const { m, f, r, w, d, g, top, pick } = s, wall = pick(WALLS), sign = pick(SIGN), corner = r() < 0.4, y1 = g + 3.9;
   const base = corner ? rounded(w, d, 3.2, 4) : rect(w, d), upper = corner ? rounded(w, d * 0.92, 3.2, 4, 0, -d * 0.04) : r() < 0.5 ? notch(w, d, w * 0.4, 1.5) : chamfer(w, d, 1.1);
-  m.prism(base, -1, y1, 0xa69f92, F.shop, s.deck, g); m.prism(upper, y1, top, wall, F.flats, s.deck, g + 0.7);
+  m.prism(base, s.b, y1, 0xa69f92, F.shop, s.deck, g); m.prism(upper, y1, top, wall, F.flats, s.deck, g + 0.7);
   m.band(base, y1 - 0.15, y1 + 0.25, 0.7, SLAB); m.band(upper, top - 0.3, top + 0.35, 0.5, pick(ACCENT), -0.25);
   // Awnings and signs, one per shop.
-  const n = Math.max(2, Math.round(w / 4.5)), sw = (w - (corner ? 5 : 0.6)) / n;
+  if (!s.up) awnings(s, sign, corner, y1);
+  if (f && !corner) for (let y = y1 + FLOOR; y < top - 1; y += FLOOR) balcony(f, rect(w * 0.26, 1.2, -w * 0.33, d / 2 + 0.55), y, pick(ACCENT), false);
+  roofKit(s, upper, top, w * 0.6, d * 0.6);
+}
+function awnings(s: Site, sign: number, corner: boolean, y1: number): void {
+  const { m, f, w, d, g, pick } = s, n = Math.max(2, Math.round(w / 4.5)), sw = (w - (corner ? 5 : 0.6)) / n;
   for (let i = 0; i < n; i++) {
     const x = (i - (n - 1) / 2) * sw, c = i % 2 ? pick(SIGN) : sign, board = pick(SIGN), z = d / 2;
     m.sheet([[x - sw * 0.46, g + 2.55, z + 1.9], [x + sw * 0.46, g + 2.55, z + 1.9], [x + sw * 0.46, g + 3.15, z], [x - sw * 0.46, g + 3.15, z]], c, F.sign);
     f?.box(x, z + 0.78, y1 + 0.25, y1 + 1.15, sw * 0.86, 0.14, board, F.sign);
   }
-  if (f && !corner) for (let y = y1 + FLOOR; y < top - 1; y += FLOOR) balcony(f, rect(w * 0.26, 1.2, -w * 0.33, d / 2 + 0.55), y, pick(ACCENT), false);
-  roofKit(s, upper, top, w * 0.6, d * 0.6);
 }
 
 function house(s: Site): void {
@@ -221,9 +224,10 @@ function shed(s: Site): void {
 }
 
 /** Paved plot, garden and compound wall, so that a building belongs to its ground. */
-function plot(s: Site, kind: Building['kind']): void {
+function plot(s: Site, kind: Building['kind'], gap: Opening | null): void {
   const { m, f, r, w, d, g } = s, big = kind === 'tower' ? 1.22 : 1, home = kind === 'house', W = w * big + (home ? 4.4 : kind === 'tower' ? 1 : 2.6), D = d * big + (home ? 6.2 : kind === 'tower' ? 1.4 : 3.4);
   const pad = rect(W, D, 0, 0.1);
+  if (gap && gap.y0 === null) { for (const q of aroundRoad(gap, W, D)) m.prism(poly(q), -1.5, g - 0.02, 0x9f978a, F.plain, PAVE); return; }
   m.prism(pad, -1.5, g - 0.02, 0x9f978a, F.plain, kind === 'house' ? LAWN : PAVE);
   if (!f) return;
   if (kind === 'house') {
@@ -233,14 +237,20 @@ function plot(s: Site, kind: Building['kind']): void {
   } else for (const k of [-1, 1]) if (r() < 0.7) { const x = k * (W / 2 - 0.9), l = D * (0.35 + r() * 0.3); f.box(x, 0, g - 0.1, g + 0.4, 1.1, l, 0xa69d8e, F.plain, GREEN); f.box(x, 0, g + 0.4, g + 1, 0.8, l - 0.4, 0x52682f, F.green, GREEN); }
 }
 
-/** Designs one building. The same building always comes out the same. */
-export function design(b: Building, ground: number, m: Mesh, f: Mesh | null): void {
+/** Designs one building, shaped round any road that shares its land. The same building always comes out the same. */
+export function design(b: Building, t: Terrain, m: Mesh, f: Mesh | null, shape: Shape | null = null): void {
   for (const x of [m, f]) x?.at(b.x, b.y, b.z, b.rot, b.seed);
-  const run = (detail: Mesh | null, main: Mesh) => {
-    const r = rng(Math.floor(b.seed * 4294967295)), g = ground - b.y + 0.18;
-    const s: Site = { m: main, f: detail, r, deck: DECK[Math.floor(b.seed * 7919) % DECK.length]!, w: b.w, d: b.d, g, top: b.kind === 'shed' ? Math.max(b.h, g + 4) : g + Math.max(1, Math.floor((b.h + 0.5 - g) / FLOOR)) * FLOOR, pick: (a) => a[Math.floor(r() * a.length)]! };
-    ({ tower, office, flats, shop, house, shed })[b.kind](s);
-    plot(s, b.kind);
-  };
-  run(f, m);
+  const r = rng(Math.floor(b.seed * 4294967295)), ground = groundOf(b, t), g = ground - b.y + 0.18, top = topOf(b, ground) - b.y, gap = shape?.open ?? null, rest = shape?.rest ?? null, { w, d } = b;
+  const s: Site = { m, f, r, deck: DECK[Math.floor(b.seed * 7919) % DECK.length]!, w, d, g, top, b: -1, up: false, pick: (a) => a[Math.floor(r() * a.length)]! };
+  if (gap) {
+    const up = upperFloor(gap, b.y, top), glass = b.kind === 'tower' || b.kind === 'office';
+    passage(m, f, gap, b.y, w, d, g, up, glass ? GLASS[Math.floor(b.seed * 977) % GLASS.length]! : WALLS[Math.floor(b.seed * 977) % WALLS.length]!, glass ? F.ribbon : F.flats);
+    s.g = s.b = up; s.up = true;
+  }
+  if (rest) for (const x of [m, f]) if (x) x.lid = top;
+  ({ tower, office, flats, shop, house, shed })[b.kind](s);
+  for (const x of [m, f]) if (x) x.lid = Infinity;
+  if (rest) supports(m, f, rest, b.y, w, d, top);
+  s.g = g;
+  plot(s, b.kind, gap);
 }

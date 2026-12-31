@@ -7,9 +7,10 @@ import { planRoute } from '../src/sim/plan';
 import { CITY_HALF, inside, Terrain } from '../src/sim/terrain';
 import type { Building, BuildingKind } from '../src/sim/town';
 
+const land = { heightAt: () => 6 } as unknown as Terrain;
 const KINDS: BuildingKind[] = ['house', 'shop', 'flats', 'office', 'tower', 'shed'];
 const one = (kind: BuildingKind, seed: number, h: number): Building => ({ id: 1, kind, x: 50, z: 60, y: 5, rot: seed * 6, w: 20, d: 15, h, seed });
-const shape = (b: Building, detailed: boolean) => { const m = new Mesh(); design(b, 6, m, detailed ? m : null); return m.build(0, 0); };
+const shape = (b: Building, detailed: boolean) => { const m = new Mesh(); design(b, land, m, detailed ? m : null); return m.build(0, 0); };
 
 it('designs sound, repeatable shapes of every kind, with more detail close up', () => {
   for (const kind of KINDS) for (let i = 0; i < 40; i++) {

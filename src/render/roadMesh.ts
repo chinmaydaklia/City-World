@@ -90,7 +90,7 @@ function line(g: Geo, path: Path, s0: number, s1: number, o: number, w: number, 
 export interface SegInput {
   seg: Segment; iv: readonly Interval[]; sunk: readonly Span[]; trimA: number; trimB: number;
   /** Junctions with three or more roads get stop lines, and crossings where there are footpaths. */
-  busyA: boolean; busyB: boolean; space: Space; terrain: Terrain;
+  busyA: boolean; busyB: boolean; space: Space; standing: Space; terrain: Terrain;
 }
 
 export function segmentPart(inp: SegInput): Part {
@@ -144,7 +144,7 @@ export function segmentPart(inp: SegInput): Part {
       for (const side of two ? [-1, 1] : [k % 2 ? 1 : -1]) {
         const q = at(p, side * (t.footpath ? c + 0.6 : w + (kindAt(iv, s) === 'bridge' ? 0.1 : 0.4)), 0);
         // No room for a post beneath a bridge.
-        if (inp.space.hit(q.x, q.z, 0.5, q.y + 2, q.y + 8.5, seg.id, deck)) continue;
+        if (inp.space.hit(q.x, q.z, 0.5, q.y + 2, q.y + 8.5, seg.id, deck) || inp.standing.hit(q.x, q.z, 0.4, q.y + 1, q.y + 8.5)) continue;
         out.lamps.push({ ...q, rx: p.tz * side, rz: -p.tx * side });
       }
     }
@@ -204,7 +204,7 @@ function bridge(out: Part, inp: SegInput, i: Interval, s0: number, s1: number, w
       if (s < Math.max(s0 + 1, i.s0 + 1) || s > Math.min(s1 - 1, i.s1 - 1) || (s > from - 6 && s < to + 6)) continue;
       const p = pathAt(path, s), y = terrain.heightAt(p.x, p.z), top = p.y - Math.max(1.5, Math.min(2.3, w * 0.2));
       if (top - y < 1.2) break;
-      if (space.hit(p.x, p.z, w * 0.5 + 0.6, Math.min(y, p.y - 1) - 1, p.y - 2.6, seg.id)) continue;
+      if (space.hit(p.x, p.z, w * 0.5 + 0.6, Math.min(y, p.y - 1) - 1, p.y - 2.6, seg.id) || inp.standing.hit(p.x, p.z, w * 0.5 + 0.6, y - 1, p.y - 2.6)) continue;
       pier(g, p, y, top, w);
       break;
     }

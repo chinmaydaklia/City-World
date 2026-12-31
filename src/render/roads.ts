@@ -1,6 +1,6 @@
 import * as THREE from 'three';
 import { ROAD_TYPES } from '../sim/roadTypes';
-import { armsOf, pathOf } from '../sim/network';
+import { armsOf, pathOf, type Path } from '../sim/network';
 import { kindAt } from '../sim/profile';
 import type { Game } from '../game';
 import { GLSL, U, useShared } from './env';
@@ -78,8 +78,15 @@ export class Roads {
     this.sync();
   }
 
+  /** Standing buildings close to a road, which decide where its pillars and lamps can go. */
+  private crowd(p: Path): string {
+    let out = '';
+    const { standing } = this.game;
+    for (let i = 0, last = ''; i < p.pts.length; i += 4) { const q = p.pts[i]!, e = standing.hit(q.x, q.z, 14, q.y - 200, q.y + 9), k = e ? `${e.owner}${e.y1.toFixed(0)},` : ''; if (k !== last) out += k; last = k; }
+    return out;
+  }
   sync(): void {
-    const { net, structures, troughs, space, terrain } = this.game;
+    const { net, structures, troughs, space, standing, terrain } = this.game;
     const joints = new Map<number, Junction>(), byChunk = new Map<string, string[]>(), seen = new Set<string>();
     for (const n of net.nodes.values()) joints.set(n.id, junctionOf(net, n));
     const put = (id: string, x: number, z: number, key: string, make: () => Part) => {
@@ -98,8 +105,8 @@ export class Roads {
       let below = '';
       if (sunk.length || iv.some((i) => i.kind === 'bridge')) for (const o of net.segs.values()) { if (o === seg) continue; const q = pathOf(o); if (q.minX < p.maxX + 20 && q.maxX > p.minX - 20 && q.minZ < p.maxZ + 20 && q.maxZ > p.minZ - 20) below += `${o.id}${structures.get(o.id)!.map((i) => i.kind[0]! + i.s0.toFixed(1)).join('')},`; }
       const key = `${seg.id}|${seg.type}${seg.a}|${seg.bridge}|${trimA.toFixed(2)}|${trimB.toFixed(2)}|${busyA}${busyB}|${iv.map((i) => i.kind[0]! + i.s0.toFixed(1)).join()}|${below}|${sunk.map((r) => `${r.s0.toFixed(1)}-${r.s1.toFixed(1)}`).join()}`;
-      const m = p.pts[p.pts.length >> 1]!;
-      put(`s${seg.id}`, m.x, m.z, key, () => segmentPart({ seg, iv, sunk, trimA, trimB, busyA, busyB, space, terrain }));
+      const m = p.pts[p.pts.length >> 1]!, key2 = `${key}|${this.crowd(p)}`;
+      put(`s${seg.id}`, m.x, m.z, key2, () => segmentPart({ seg, iv, sunk, trimA, trimB, busyA, busyB, space, standing, terrain }));
     }
     for (const j of joints.values()) {
       const kind = (a: Junction['arms'][number]) => { const iv = structures.get(a.arm.seg.id)!; return kindAt(iv, a.arm.atA ? 0 : pathOf(a.arm.seg).length); };

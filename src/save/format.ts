@@ -67,7 +67,8 @@ export function parseSave(raw: unknown): { save: Save; city: CitySave; network: 
   for (const g of city.network.segs) {
     if (!g || !num(g.id) || g.mode !== 'road' || !Object.hasOwn(ROAD_TYPES, g.type) || !nodes.has(g.a) || !nodes.has(g.b)
       || !Array.isArray(g.c) || g.c.length !== 4 || !g.c.every(pt) || !Array.isArray(g.ys) || g.ys.length < 2 || !g.ys.every(num)
-      || !['auto', 'beam', 'arch', 'cable'].includes(g.bridge)) throw bad();
+      || !['auto', 'beam', 'arch', 'cable'].includes(g.bridge)
+      || (g.keep !== undefined && !(Array.isArray(g.keep) && g.keep.every((k) => k && num(k.id) && ['through', 'roof'].includes(k.how))))) throw bad();
     segs.set(g.id, g);
     top = Math.max(top, g.id + 1);
   }

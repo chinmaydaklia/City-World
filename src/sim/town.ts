@@ -3,7 +3,8 @@ import { emptyNetwork, pathAt, pathOf, type Network } from './network';
 import { build, planRoute, type Draft } from './plan';
 import { structures } from './profile';
 import { halfWidth } from './roadTypes';
-import { reserveNetwork, Space } from './space';
+import { groundOf, peakOf, topOf, type Shape } from './meet';
+import { reserveNetwork, Space, type Reservation } from './space';
 import { noise, rng, type Terrain } from './terrain';
 
 /** Settlements in the first city. The radius shapes density. */
@@ -124,21 +125,31 @@ export function townBuildings(t: Terrain, starter: Network): Building[] {
 }
 
 /** Tests a rotated rectangle against reserved space using a few circles. */
-export function footprintHit(space: Space, x: number, z: number, ax: number, az: number, w: number, d: number, y0: number, y1: number): boolean {
+export function footprintHit(space: Space, x: number, z: number, ax: number, az: number, w: number, d: number, y0: number, y1: number, only?: (e: Reservation) => boolean): boolean {
   const r = Math.min(w, d) / 2, n = Math.max(1, Math.ceil(Math.max(w, d) / (r * 1.5))), along = w >= d;
   for (let i = 0; i < n; i++) {
     const k = n === 1 ? 0 : ((i / (n - 1)) * 2 - 1) * (Math.max(w, d) / 2 - r);
     const px = along ? x + ax * k : x - az * k, pz = along ? z + az * k : z + ax * k;
-    if (space.hit(px, pz, r, y0, y1)) return true;
+    if (space.hit(px, pz, r, y0, y1, undefined, only)) return true;
   }
   return false;
 }
 
+/** Space taken up by standing buildings. One that carries a road ends at its roof. */
+export function standingSpace(list: readonly Building[], shapes: ReadonlyMap<number, Shape>, t: Terrain): Space {
+  const s = new Space();
+  for (const b of list) {
+    const r = Math.min(b.w, b.d) / 2, long = Math.max(b.w, b.d), n = Math.max(1, Math.ceil(long / (r * 1.5))), c = Math.cos(b.rot), q = Math.sin(b.rot), top = shapes.get(b.id)?.rest ? topOf(b, groundOf(b, t)) : peakOf(b);
+    for (let i = 0; i < n; i++) { const k = n === 1 ? 0 : ((i / (n - 1)) * 2 - 1) * (long / 2 - r), [u, v] = b.w >= b.d ? [k, 0] : [0, k]; s.add({ owner: b.id, x: b.x + u * c + v * q, z: b.z - u * q + v * c, r, y0: b.y - 4, y1: top }); }
+  }
+  return s;
+}
+
 /** Buildings that a route has taken the place of. Derived, so undo restores them by itself. */
-export function displaced(buildings: readonly Building[], space: Space): Set<number> {
+export function displaced(buildings: readonly Building[], space: Space, spared?: (road: number, building: number) => boolean): Set<number> {
   const out = new Set<number>();
   for (const b of buildings) {
-    if (footprintHit(space, b.x, b.z, Math.cos(b.rot), -Math.sin(b.rot), b.w, b.d, b.y - 4, b.y + b.h + 1)) out.add(b.id);
+    if (footprintHit(space, b.x, b.z, Math.cos(b.rot), -Math.sin(b.rot), b.w, b.d, b.y - 4, peakOf(b) + 1, spared && ((e) => !spared(e.owner, b.id)))) out.add(b.id);
   }
   return out;
 }

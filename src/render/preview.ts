@@ -1,15 +1,17 @@
 import * as THREE from 'three';
 import { halfWidth } from '../sim/roadTypes';
-import type { Plan } from '../sim/plan';
+import type { Met, Plan } from '../sim/plan';
 import { pathOf, type PathPoint, type Segment } from '../sim/network';
 import { CITY_HALF, type Terrain } from '../sim/terrain';
 
-const OK = new THREE.Color(0x2fc4b2), WARN = new THREE.Color(0xf2a93b), BAD = new THREE.Color(0xef4b3f), PICK = new THREE.Color(0x2fc4b2), KILL = new THREE.Color(0xef4b3f);
+const OK = new THREE.Color(0x2fc4b2), WARN = new THREE.Color(0xf2a93b), BAD = new THREE.Color(0xef4b3f), PICK = new THREE.Color(0x2fc4b2), CALM = new THREE.Color(0xe8f1f2), KILL = new THREE.Color(0xef4b3f);
 
 /** See-through ribbon for the road being drawn, and outlines for roads that are picked. */
 export class Preview {
   readonly group = new THREE.Group();
   private readonly ribbon = this.mesh(0.62);
+  private readonly boxes = this.mesh(0.24);
+  private readonly edges: THREE.LineSegments;
   private readonly drops: THREE.LineSegments;
   private readonly pick = this.mesh(0.45);
   /** Glowing line round the city, shown while drawing. */
@@ -28,7 +30,9 @@ export class Preview {
     this.group.add(this.border);
     this.drops = new THREE.LineSegments(new THREE.BufferGeometry(), new THREE.LineBasicMaterial({ color: 0xffffff, transparent: true, opacity: 0.65, depthTest: false, fog: false }));
     this.drops.frustumCulled = false; this.drops.renderOrder = 8;
-    this.group.add(this.drops, this.ribbon, this.pick);
+    this.edges = new THREE.LineSegments(new THREE.BufferGeometry(), new THREE.LineBasicMaterial({ vertexColors: true, transparent: true, depthTest: false, fog: false, toneMapped: false }));
+    this.edges.frustumCulled = this.edges.visible = false; this.edges.renderOrder = 8;
+    this.group.add(this.boxes, this.edges, this.drops, this.ribbon, this.pick);
   }
   private mesh(opacity: number): THREE.Mesh {
     const m = new THREE.Mesh(new THREE.BufferGeometry(), new THREE.MeshBasicMaterial({ vertexColors: true, transparent: true, opacity, depthTest: false, depthWrite: false, side: THREE.DoubleSide, fog: false, toneMapped: false }));
@@ -51,12 +55,14 @@ export class Preview {
   }
   plan(list: readonly Plan[], bad = false): void {
     this.ribbon.visible = this.drops.visible = list.length > 0;
+    this.boxes.visible = this.edges.visible = false;
     if (!list.length) return;
     const colour = (p: Plan) => { const all = bad || p.issues.some((i) => i.level === 'block' && i.s0 === undefined); return (s: number) => {
       if (all) return BAD;
       const hit = p.issues.filter((i) => i.s0 !== undefined && s >= i.s0 && s <= i.s1!);
       return hit.some((i) => i.level === 'block') ? BAD : hit.length ? WARN : OK;
     }; };
+    this.frames(list.flatMap((p) => p.met));
     this.fill(this.ribbon, list.map((p) => ({ pts: p.path.pts, w: halfWidth(p.draft.type), col: colour(p) })));
     // Lines down to the ground make height readable.
     const v: number[] = [];
@@ -71,6 +77,25 @@ export class Preview {
     this.drops.geometry.dispose();
     this.drops.geometry = new THREE.BufferGeometry();
     this.drops.geometry.setAttribute('position', new THREE.Float32BufferAttribute(v, 3));
+  }
+  /** See-through boxes on the buildings a road affects: red for those that would go. */
+  private frames(met: readonly Met[]): void {
+    this.boxes.visible = this.edges.visible = met.length > 0;
+    if (!met.length) return;
+    const pos: number[] = [], col: number[] = [], idx: number[] = [], line: number[] = [], lc: number[] = [];
+    for (const { building: b, how } of met) {
+      const c = how === 'clear' ? BAD : how === 'through' || how === 'roof' ? OK : CALM, co = Math.cos(b.rot), si = Math.sin(b.rot), n = pos.length / 3, w = b.w / 2 + 0.6, d = b.d / 2 + 0.6, y0 = b.y, y1 = b.y + b.h + 1.2;
+      const P = [[-w, -d], [w, -d], [w, d], [-w, d]].map(([u, v]) => [b.x + u! * co + v! * si, b.z - u! * si + v! * co] as const);
+      for (const y of [y0, y1]) for (const [x, z] of P) { pos.push(x, y, z); col.push(c.r, c.g, c.b); }
+      for (let i = 0; i < 4; i++) {
+        const j = (i + 1) % 4;
+        idx.push(n + i, n + j, n + 4 + j, n + i, n + 4 + j, n + 4 + i);
+        for (const [p, q] of [[i, j], [i + 4, j + 4], [i, i + 4]] as const) for (const k of [p, q]) { line.push(...P[k % 4]!.slice(0, 1), k > 3 ? y1 : y0, P[k % 4]![1]); lc.push(c.r, c.g, c.b); }
+      }
+      idx.push(n + 4, n + 5, n + 6, n + 4, n + 6, n + 7);
+    }
+    const put = (o: THREE.Mesh | THREE.LineSegments, p: number[], c: number[], i?: number[]) => { o.geometry.dispose(); o.geometry = new THREE.BufferGeometry(); o.geometry.setAttribute('position', new THREE.Float32BufferAttribute(p, 3)); o.geometry.setAttribute('color', new THREE.Float32BufferAttribute(c, 3)); if (i) o.geometry.setIndex(i); };
+    put(this.boxes, pos, col, idx); put(this.edges, line, lc);
   }
   picked(segs: Segment[], kill: boolean): void {
     this.fill(this.pick, segs.map((s) => ({ pts: pathOf(s).pts, w: halfWidth(s.type) + 0.4, col: () => (kill ? KILL : PICK) })));
