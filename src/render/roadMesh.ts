@@ -1,4 +1,5 @@
-import { armsOf, pathAt, pathOf, type Arm, type NetNode, type Network, type Path, type PathPoint, type Segment } from '../sim/network';
+import type { ArmView, Junction, Through } from '../sim/junction';
+import { pathAt, pathOf, type Path, type PathPoint, type Segment } from '../sim/network';
 import { kindAt, type Interval, type Span } from '../sim/profile';
 import { halfWidth, ROAD_TYPES, type RoadType } from '../sim/roadTypes';
 import type { Space } from '../sim/space';
@@ -349,32 +350,6 @@ function tunnel(out: Part, inp: SegInput, s0: number, s1: number, i: Interval, t
 
 // ---------------- Junctions ----------------
 
-export interface Junction { node: NetNode; arms: ArmView[]; plain: boolean }
-export interface ArmView { arm: Arm; ang: number; trim: number; c: number; w: number }
-
-/** Works out how far back each road stops to leave room for the junction. */
-export function junctionOf(net: Network, node: NetNode): Junction {
-  const arms = armsOf(net, node.id).map((arm): ArmView => ({ arm, ang: Math.atan2(arm.dz, arm.dx), trim: 0, c: ROAD_TYPES[arm.seg.type].carriage / 2, w: halfWidth(arm.seg.type) })).sort((a, b) => a.ang - b.ang);
-  if (arms.length < 2) return { node, arms, plain: true };
-  if (arms.length === 2) {
-    const [a, b] = arms as [ArmView, ArmView];
-    if (a.arm.seg.type === b.arm.seg.type && a.arm.dx * b.arm.dx + a.arm.dz * b.arm.dz < -0.998) return { node, arms, plain: true };
-  }
-  arms.forEach((a, i) => {
-    const b = arms[(i + 1) % arms.length]!;
-    let th = b.ang - a.ang;
-    if (th <= 0) th += Math.PI * 2;
-    const round = arms.length === 2 ? 2 : Math.min(7, 2.5 + (a.c + b.c) * 0.22);
-    if (th < Math.PI * 0.97) {
-      const s = Math.sin(th), c = Math.cos(th);
-      a.trim = Math.max(a.trim, (b.w + a.w * c) / s + round);
-      b.trim = Math.max(b.trim, (a.w + b.w * c) / s + round);
-    } else { a.trim = Math.max(a.trim, round); b.trim = Math.max(b.trim, round); }
-  });
-  for (const a of arms) a.trim = Math.min(a.trim, pathOf(a.arm.seg).length * 0.42);
-  return { node, arms, plain: false };
-}
-
 /** Edge of an arm at its trim, on the side `o` to the right of someone leaving the junction. */
 function mouth(a: ArmView, o: number, h: number): V3 {
   const p = pathOf(a.arm.seg), q = pathAt(p, a.arm.atA ? a.trim : p.length - a.trim), k = a.arm.atA ? 1 : -1;
@@ -401,15 +376,20 @@ export function junctionPart(j: Junction, kindOf: (a: ArmView) => string, terrai
     }
     return out;
   }
+  if (j.ring) { roundabout(out, j, arms.some((a) => kindOf(a) === 'bridge'), terrain); return out; }
+  const th = j.through && [j.through.a, j.through.b].every((a) => kindOf(a) !== 'tunnel') ? j.through : null, curves = new Map<ArmView, { before: V3[]; after: V3[] }>();
+  for (const s of th?.sides ?? []) curves.set(s, { before: [], after: [] });
   const g = out.solid, up = arms.some((a) => kindOf(a) === 'bridge'), inner: V3[] = [], rim: V3[] = [];
   arms.forEach((a, i) => {
     const b = arms[(i + 1) % arms.length]!;
     inner.push(mouth(a, -a.c, 0), mouth(a, a.c, 0));
     rim.push(mouth(a, -a.w, 0), mouth(a, a.w, 0));
     const ha = a.w > a.c ? KERB : 0, hb = b.w > b.c ? KERB : 0;
-    const ci = corner(mouth(a, a.c, 0), mouth(b, -b.c, 0), a, b), co = corner(mouth(a, a.w, 0), mouth(b, -b.w, 0), a, b), n = ci.length - 1;
+    const ci = corner(mouth(a, a.c, 0), mouth(b, -b.c, 0), a, b), main = th !== null && !curves.has(a) && !curves.has(b), co = corner(mouth(a, a.w, 0), mouth(b, -b.w, 0), a, b), n = ci.length - 1;
     const lift = (p: V3, h: number): V3 => ({ ...p, y: p.y + h }), hk = (k: number) => ha + ((hb - ha) * k) / n;
-    for (let k = 0; k < n; k++) {
+    if (curves.has(b)) curves.get(b)!.before = ci;
+    if (curves.has(a)) curves.get(a)!.after = ci;
+    for (let k = 0; k < n && !main; k++) {
       const p = ci[k]!, q = ci[k + 1]!, r = co[k]!, s = co[k + 1]!, h0 = hk(k), h1 = hk(k + 1);
       if (h0 + h1 > 0) {
         g.quad(p, q, lift(q, h1), lift(p, h0), C.kerb, K.concrete);
@@ -432,7 +412,8 @@ export function junctionPart(j: Junction, kindOf: (a: ArmView) => string, terrai
     for (const p of pts) g.v(p.x, p.y + dy, p.z, 0, flip ? -1 : 1, 0, col, kind);
     for (let i = 0; i < pts.length; i++) { const a = i0 + i, b = i0 + ((i + 1) % pts.length); if (flip) g.tri(c, a, b); else g.tri(c, b, a); }
   };
-  fan(inner, 0, arms.every((a) => a.arm.seg.type === 'lane') ? C.lane : C.asphalt, K.asphalt, false);
+  if (th) throughRoad(out, j, th, curves, up);
+  else fan(inner, 0, arms.every((a) => a.arm.seg.type === 'lane') ? C.lane : C.asphalt, K.asphalt, false);
   if (up) {
     fan(rim, -1.5, C.pier, K.concrete, true);
     const y = terrain.heightAt(node.x, node.z);
@@ -441,10 +422,126 @@ export function junctionPart(j: Junction, kindOf: (a: ArmView) => string, terrai
   return out;
 }
 
+/** A ring road round a planted island, with its outer edge flared to meet each road. */
+function roundabout(out: Part, j: Junction, up: boolean, terrain: Terrain): void {
+  const ring = j.ring!, { node, arms } = j, g = out.solid, m = out.marks, TAU = Math.PI * 2, foot = arms.some((a) => a.w > a.c) ? 2 : 0;
+  const away = (a: number, b: number) => Math.abs(((a - b + Math.PI * 3) % TAU) - Math.PI);
+  const edge = (an: number, wide: boolean) => {
+    let r = ring.outer + (wide ? foot : 0);
+    for (const a of arms) {
+      const w = wide ? a.w : a.c, half = Math.atan2(w, a.trim), d = away(an, a.ang);
+      if (d <= half + 1e-6) return a.trim / Math.cos(d);
+      const f = Math.min(1, (d - half) / (6.5 / ring.outer)), corner = Math.hypot(w, a.trim);
+      if (corner > r) r += (corner - r) * (1 - f) ** 2;
+    }
+    return r;
+  };
+  const angs: number[] = [];
+  for (let i = 0; i < 72; i++) angs.push((i / 72) * TAU);
+  for (const a of arms) for (const w of [a.c, a.w]) for (const s of [-1, 1]) angs.push((a.ang + s * Math.atan2(w, a.trim) + TAU * 2) % TAU);
+  angs.sort((p, q) => p - q);
+  const list = angs.filter((a, i) => i === 0 || a - angs[i - 1]! > 1e-4);
+  const at = (an: number, r: number, h: number): V3 => ({ x: node.x + Math.cos(an) * r, y: ring.y(an) + h, z: node.z + Math.sin(an) * r });
+  for (let i = 0; i < list.length; i++) {
+    const a = list[i]!, b = list[(i + 1) % list.length]! + (i === list.length - 1 ? TAU : 0), mid = (a + b) / 2, ra = edge(a, false), rb = edge(b, false), ea = edge(a, true), eb = edge(b, true);
+    const open = arms.some((k) => away(mid, k.ang) < Math.atan2(k.c, k.trim)), mouth = arms.some((k) => away(mid, k.ang) < Math.atan2(k.w, k.trim));
+    g.quad(at(a, ring.inner, 0), at(b, ring.inner, 0), at(b, rb, 0), at(a, ra, 0), C.asphalt, K.asphalt);
+    const h = foot ? KERB : 0;
+    if (!open) {
+      if (foot) { g.quad(at(b, rb, 0), at(a, ra, 0), at(a, ra, h), at(b, rb, h), C.kerb, K.concrete); if (ea - ra > eb - rb) g.quad(at(a, ra, h), at(b, rb, h), at(b, eb, h), at(a, ea, h), C.paving, K.paving); else g.quad(at(b, eb, h), at(a, ea, h), at(a, ra, h), at(b, rb, h), C.paving, K.paving); }
+      if (!mouth) {
+        if (up) { g.quad(at(a, ea, h - 1.5), at(b, eb, h - 1.5), at(b, eb, 1.05), at(a, ea, 1.05), C.concrete, K.concrete); g.quad(at(b, eb, h), at(a, ea, h), at(a, ea, 1.05), at(b, eb, 1.05), C.concrete, K.concrete); }
+        else g.quad(at(a, ea, h), at(b, eb, h), at(b, eb + 1.8, -1.5), at(a, ea + 1.8, -1.5), C.verge, K.grass);
+      }
+    }
+    // Island: kerb, a paved rim that lorries may cut across, then planting.
+    const I = ring.inner, r1 = I - 0.25, r2 = I - 1.6, r3 = I * 0.42;
+    g.quad(at(a, I, 0), at(b, I, 0), at(b, I, 0.2), at(a, I, 0.2), i % 2 ? C.white : 0x3a3c3e, K.concrete);
+    g.quad(at(a, r1, 0.2), at(b, r1, 0.2), at(b, I, 0.2), at(a, I, 0.2), C.kerb, K.concrete);
+    g.quad(at(a, r2, 0.24), at(b, r2, 0.24), at(b, r1, 0.2), at(a, r1, 0.2), 0xa8705a, K.paving);
+    g.quad(at(a, r3, 0.9), at(b, r3, 0.9), at(b, r2, 0.24), at(a, r2, 0.24), C.grass, K.grass);
+    const c = g.v(node.x, node.y + 1.05, node.z, 0, 1, 0, C.grass, K.grass), p = at(a, r3, 0.9), q = at(b, r3, 0.9);
+    g.tri(c, g.v(q.x, q.y, q.z, 0, 1, 0, C.grass, K.grass), g.v(p.x, p.y, p.z, 0, 1, 0, C.grass, K.grass));
+    if (up) { const k = g.v(node.x, node.y - 1.5, node.z, 0, -1, 0, C.pier, K.concrete), u = at(a, ea, -1.5), v = at(b, eb, -1.5); g.tri(k, g.v(u.x, u.y, u.z, 0, -1, 0, C.pier, K.concrete), g.v(v.x, v.y, v.z, 0, -1, 0, C.pier, K.concrete)); }
+  }
+  // Clipped hedges and a small stone monument in the middle.
+  for (let k = 0; k < 6; k++) { const an = (k / 6) * TAU + 0.3, r = ring.inner * 0.56, x = node.x + Math.cos(an) * r, z = node.z + Math.sin(an) * r, y = ring.y(an); g.box(x, z, y - 0.2, y + 1.5, -Math.sin(an), Math.cos(an), ring.inner * 0.4, 0.8, 0x3f5a2a, K.grass); }
+  const y = node.y + 0.9;
+  g.cylinder(node.x, node.z, y, y + 0.7, 2.1, 2, 0xc9bda6, K.concrete, 16); g.cylinder(node.x, node.z, y + 0.69, y + 0.7, 2, 0.02, 0xd8cdb8, K.concrete, 16);
+  g.cylinder(node.x, node.z, y + 0.7, y + 4.6, 0.75, 0.5, 0xd8cdb8, K.concrete, 12); g.cylinder(node.x, node.z, y + 4.6, y + 5, 0.9, 0.9, 0xc9bda6, K.concrete, 12); g.cylinder(node.x, node.z, y + 5, y + 6.1, 0.9, 0.02, 0xb98a3e, K.metal, 12);
+  // Entry lines: dashes along the ring where each road joins.
+  for (const a of arms) {
+    if (ROAD_TYPES[a.arm.seg.type].oneWay && a.arm.atA) continue;
+    for (let k = 0; k < 5; k++) { const p = a.ang + (0.6 + k * 1.15) / ring.outer, q = p + 0.65 / ring.outer, r = ring.outer + 0.15; m.quad(at(p, r, 0.03), at(q, r, 0.03), at(q, r + 0.3, 0.03), at(p, r + 0.3, 0.03), C.white, K.paint); }
+  }
+  if (up) { const t = terrain.heightAt(node.x, node.z); if (node.y - t > 4) g.cylinder(node.x, node.z, t - 4, node.y - 1.4, 2.4, 2, C.pier, K.concrete); }
+}
+
+/** A highway carried through a junction in one piece, with each side road flaring into it. */
+function throughRoad(out: Part, j: Junction, th: Through, curves: Map<ArmView, { before: V3[]; after: V3[] }>, up: boolean): void {
+  const t = ROAD_TYPES[th.a.arm.seg.type], c = t.carriage / 2, w = halfWidth(t.id), g = out.solid, m = out.marks, len = th.a.trim + th.b.trim, n = Math.max(6, Math.ceil(len / 3)), { arms } = j;
+  // Points from the mouth of a, through the junction, to the mouth of b.
+  const sl = Array.from({ length: n + 1 }, (_, i): PathPoint => {
+    const s = (len * i) / n - th.a.trim, v = s < 0 ? th.a : th.b, p = pathOf(v.arm.seg), d = Math.abs(s), q = pathAt(p, v.arm.atA ? d : p.length - d), k = (s < 0) === v.arm.atA ? -1 : 1;
+    return { ...q, s: s + th.a.trim, tx: q.tx * k, tz: q.tz * k };
+  });
+  // Leaving along a, its right-hand neighbour lies on the left of someone driving from a to b.
+  const next = arms[(arms.indexOf(th.a) + 1) % arms.length]!, left = th.sides.find((s) => s === next), right = th.sides.find((s) => s !== next);
+  const has = (o: number) => (o < 0 ? left : right);
+  sweep(g, sl, section(t, up).filter(([o0, h0, o1, h1]) => {
+    if (up && h0 <= -1.5 && h1 <= -1.5) return false;
+    return !(Math.max(Math.abs(o0), Math.abs(o1)) > c - 0.3 && o0 * o1 > 0 && has(o0));
+  }));
+  // The barrier opens only for side roads that may cross it.
+  const open = th.sides.filter((s) => s.arm.seg.type !== 'ramp'), gap = open.length ? Math.max(...open.map((s) => s.c)) + 5 : 0;
+  const cut = (g0: Geo, strips: Strip[], keep: (s: number) => boolean) => { let run: PathPoint[] = []; for (const p of [...sl, null]) if (p && keep(p.s)) run.push(p); else { if (run.length > 1) sweep(g0, run, strips); run = []; } };
+  const clear = (s: number) => Math.abs(s - th.a.trim) >= gap;
+  cut(g, median(t), clear);
+  const edge = c - 1.1, paint = (o: number, wd: number, col = C.white): Strip[] => [[o - wd / 2, 0.03, o + wd / 2, 0.03, col, K.paint]];
+  for (const o of [-1.5, 1.5]) cut(m, paint(o, 0.18, C.yellow), clear);
+  const point = (s: number): PathPoint => { const u = Math.min(n - 1e-6, Math.max(0, (s / len) * n)), i = Math.floor(u), f = u - i, a = sl[i]!, b = sl[i + 1]!, mix = (p: number, q: number) => p + (q - p) * f; return { s, x: mix(a.x, b.x), y: mix(a.y, b.y), z: mix(a.z, b.z), tx: mix(a.tx, b.tx), tz: mix(a.tz, b.tz) }; };
+  const dashes = (o: number, wd: number, dash: number, step: number) => { const k = Math.max(1, Math.round(len / step)), l = len / k; for (let i = 0; i < k; i++) { const s = (i + 0.5) * l - dash / 2; sweep(m, [point(s), point(s + dash)], paint(o, wd)); } };
+  for (const o of [-1, 1]) {
+    dashes((o * (edge + 1.5)) / 2, 0.16, 4, 12);
+    if (has(o)) dashes(o * edge, 0.18, 1.6, 3.4); else sweep(m, sl, paint(o * edge, 0.18));
+    if (!has(o) && !up) for (let s = 2; s < len; s += 4) { const p = point(s), q = at(p, o * (w - 0.25), 0); g.box(q.x, q.z, q.y - 0.2, q.y + 0.72, p.tx, p.tz, 0.12, 0.12, C.post, K.metal); }
+  }
+  for (const s of th.sides) {
+    const { before, after } = curves.get(s)!, isLeft = s === left, K0 = before.length - 1, o = isLeft ? -c : c;
+    const row = (k: number): V3[] => {
+      // `before` runs from the highway to the side road, `after` runs back.
+      const P = before[k]!, Q = after[K0 - k]!, P0 = before[0]!, Q0 = after[K0]!, f = (1 - k / K0) ** 2;
+      return Array.from({ length: n + 1 }, (_, i) => {
+        const u = i / n, e = at(sl[isLeft ? i : n - i]!, o, 0), mix = (p: number, q: number, p0: number, q0: number, e0: number) => p + (q - p) * u + (e0 - p0 - (q0 - p0) * u) * f;
+        return { x: mix(P.x, Q.x, P0.x, Q0.x, e.x), y: mix(P.y, Q.y, P0.y, Q0.y, e.y), z: mix(P.z, Q.z, P0.z, Q0.z, e.z) };
+      });
+    };
+    const base = g.count;
+    for (let k = 0; k <= K0; k++) for (const p of row(k)) g.v(p.x, p.y, p.z, 0, 1, 0, C.highway, K.asphalt);
+    for (let k = 0; k < K0; k++) for (let i = 0; i < n; i++) { const p = base + k * (n + 1) + i, q = p + n + 1; g.tri(p, p + 1, q); g.tri(p + 1, q + 1, q); }
+    if (s.arm.seg.type !== 'ramp') continue;
+    // Edge lines and guard rails follow the curve into the ramp.
+    for (const [l, sg] of [[before, 1], [after, 1]] as const) {
+      const off = l.map((p, i) => { const a = l[Math.max(0, i - 1)]!, b = l[Math.min(l.length - 1, i + 1)]!, d = Math.hypot(b.x - a.x, b.z - a.z) || 1; return { p, nx: (-(b.z - a.z) / d) * sg, nz: ((b.x - a.x) / d) * sg }; });
+      const mid = { x: (before[K0]!.x + after[0]!.x) / 2, z: (before[K0]!.z + after[0]!.z) / 2 }, e = l === before ? off[K0]! : off[0]!, flip = (mid.x - e.p.x) * e.nx + (mid.z - e.p.z) * e.nz > 0 ? 1 : -1;
+      const inn = (i: number, d: number, h: number): V3 => { const q = off[i]!; return { x: q.p.x + q.nx * d * flip, y: q.p.y + h, z: q.p.z + q.nz * d * flip }; };
+      for (let i = 0; i < K0; i++) {
+        const a = [inn(i, 1.01, 0.03), inn(i + 1, 1.01, 0.03), inn(i + 1, 1.19, 0.03), inn(i, 1.19, 0.03)] as const;
+        if (flip > 0) m.quad(a[3], a[2], a[1], a[0], C.white, K.paint); else m.quad(a[0], a[1], a[2], a[3], C.white, K.paint);
+        if (up) continue;
+        const r0 = inn(i, 0.25, 0.42), r1 = inn(i + 1, 0.25, 0.42), r2 = inn(i + 1, 0.25, 0.75), r3 = inn(i, 0.25, 0.75), dx = r1.x - r0.x, dz = r1.z - r0.z, d = Math.hypot(dx, dz);
+        g.quad(r0, r1, r2, r3, C.rail, K.metal); g.quad(r1, r0, r3, r2, C.rail, K.metal);
+        if (d > 0.05) for (let q = 0; q < Math.max(1, Math.round(d / 4)); q++) { const f = q / Math.max(1, Math.round(d / 4)); g.box(r0.x + dx * f, r0.z + dz * f, r0.y - 0.62, r0.y + 0.3, dx / d, dz / d, 0.12, 0.12, C.post, K.metal); }
+      }
+    }
+  }
+}
+
 /** Rounded corner between two road edges. */
 function corner(p: V3, q: V3, a: ArmView, b: ArmView): V3[] {
-  // Edges run back towards the junction along each arm; round off where they meet.
-  const ax = -a.arm.dx, az = -a.arm.dz, bx = -b.arm.dx, bz = -b.arm.dz, den = ax * bz - az * bx;
+  // Edges run back towards the junction from each mouth; round off where they meet.
+  const back = (v: ArmView) => { const l = pathOf(v.arm.seg), e = pathAt(l, v.arm.atA ? v.trim : l.length - v.trim), s = v.arm.atA ? -1 : 1; return [e.tx * s, e.tz * s] as const; };
+  const [ax, az] = back(a), [bx, bz] = back(b), den = ax * bz - az * bx;
   let m: V3 = { x: (p.x + q.x) / 2, y: (p.y + q.y) / 2, z: (p.z + q.z) / 2 };
   if (Math.abs(den) > 0.05) {
     const t = ((q.x - p.x) * bz - (q.z - p.z) * bx) / den, u = ((q.x - p.x) * az - (q.z - p.z) * ax) / den, lim = Math.hypot(q.x - p.x, q.z - p.z) * 1.5;

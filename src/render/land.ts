@@ -1,5 +1,6 @@
 import * as THREE from 'three';
 import { clamp } from '../sim/curve';
+import { junctionOf } from '../sim/junction';
 import { pathOf, type Network } from '../sim/network';
 import { BRIDGE_AT, kindAt, type Interval, type Span } from '../sim/profile';
 import { halfWidth } from '../sim/roadTypes';
@@ -19,10 +20,12 @@ interface Tile { x: number; z: number; size: number; key: string; land: THREE.Me
 export function carve(h: Float32Array, road: Float32Array, n: number, x0: number, z0: number, cell: number, view: RoadView): void {
   const x1 = x0 + (n - 1) * cell, z1 = z0 + (n - 1) * cell, cap = new Float32Array(n * n).fill(Infinity);
   for (const seg of view.net.segs.values()) {
-    const p = pathOf(seg), half = halfWidth(seg.type), band = half + cell * 1.45, R = band + 18;
+    const p = pathOf(seg), half = halfWidth(seg.type), band = half + cell * 1.45, R = band + 22;
     if (p.minX > x1 + R || p.maxX < x0 - R || p.minZ > z1 + R || p.maxZ < z0 - R) continue;
     const iv = view.structures.get(seg.id)!, sunk = view.troughs.get(seg.id) ?? [];
-    const best = new Map<number, [number, number]>();
+    const trim = (id: number, atA: boolean) => { const j = junctionOf(view.net, view.net.nodes.get(id)!); return j.plain ? 0 : j.arms.find((a) => a.arm.seg === seg && a.arm.atA === atA)?.trim ?? 0; };
+    const t0 = trim(seg.a, true), t1 = p.length - trim(seg.b, false);
+    const best = new Map<number, [number, number, number]>(), decks = new Map<number, [number, number]>();
     for (const q of p.pts) {
       let open = kindAt(iv, q.s) === 'open';
       if (!open && kindAt(iv, q.s) === 'tunnel') {
@@ -33,21 +36,41 @@ export function carve(h: Float32Array, road: Float32Array, n: number, x0: number
       // A bridge at ground level, as over an underpass, still needs the land shaped to meet it.
       if (kindAt(iv, q.s) === 'bridge') { const h = view.terrain.heightAt(q.x, q.z); open = h > 0.6 && Math.abs(q.y - h) < BRIDGE_AT; }
       // Ground nearest to a tunnel or a walled stretch keeps its natural shape, so hills stay whole above them.
-      const walled = sunk.find((r) => q.s > r.s0 + 1 && q.s < r.s1 - 1), natural = (!open && kindAt(iv, q.s) === 'tunnel') || (walled && q.s > walled.s0 + 12 && q.s < walled.s1 - 12);
-      if ((walled || !open) && !natural) continue;
+      // Walls stop at a junction, which is wider than the road, so the land there slopes instead.
+      const mouth = (t0 > 0 && q.s < t0 + 1) || (t1 < p.length && q.s > t1 - 1);
+      const walled = mouth ? undefined : sunk.find((r) => q.s > r.s0 + 1 && q.s < r.s1 - 1), natural = (!open && kindAt(iv, q.s) === 'tunnel') || (walled && q.s > walled.s0 + 12 && q.s < walled.s1 - 12);
+      const deck = !open && !walled && kindAt(iv, q.s) === 'bridge';
+      if ((walled || !open) && !natural && !deck) continue;
       const i0 = Math.max(0, Math.ceil((q.x - R - x0) / cell)), i1 = Math.min(n - 1, Math.floor((q.x + R - x0) / cell));
       const j0 = Math.max(0, Math.ceil((q.z - R - z0) / cell)), j1 = Math.min(n - 1, Math.floor((q.z + R - z0) / cell));
       for (let j = j0; j <= j1; j++) for (let i = i0; i <= i1; i++) {
         const d = Math.hypot(x0 + i * cell - q.x, z0 + j * cell - q.z);
         if (d > R) continue;
         const k = j * n + i, b = best.get(k);
+        if (deck) { const e = decks.get(k); if (!e) decks.set(k, [d, q.y]); else if (d < e[0]) { e[0] = d; e[1] = q.y; } continue; }
         const y = natural ? NaN : q.y;
-        if (!b) best.set(k, [d, y]); else if (d < b[0]) { b[0] = d; b[1] = y; }
+        if (!b) best.set(k, [d, y, mouth ? 4 : 0]); else if (d < b[0]) { b[0] = d; b[1] = y; b[2] = mouth ? 4 : 0; }
       }
     }
-    for (const [k, [d, y]] of best) {
+    for (const [k, [d, y, more]] of best) {
       if (Number.isNaN(y)) continue;
-      const out = Math.max(0, d - band), base = y - 0.32;
+      const out = Math.max(0, d - band - more), base = y - 0.32;
+      h[k] = clamp(h[k]!, base - out * 0.55, base + out * 0.8);
+      if (out === 0) cap[k] = Math.min(cap[k]!, base);
+      road[k] = Math.max(road[k]!, 1 - clamp((d - half) / 9, 0, 1));
+    }
+    // The bank that carries a bridge's end must not rise through the bridge itself.
+    for (const [k, [d, y]] of decks) if (d < band && d < (best.get(k)?.[0] ?? Infinity)) cap[k] = Math.min(cap[k]!, y - 0.5);
+  }
+  for (const node of view.net.nodes.values()) {
+    const ring = node.ctl?.kind === 'roundabout' ? junctionOf(view.net, node).ring : null;
+    if (!ring || Math.abs(node.y - view.terrain.heightAt(node.x, node.z)) > BRIDGE_AT) continue;
+    const half = ring.outer + 2.5, band = half + cell * 1.45, R = band + 18;
+    if (node.x > x1 + R || node.x < x0 - R || node.z > z1 + R || node.z < z0 - R) continue;
+    for (let j = 0; j < n; j++) for (let i = 0; i < n; i++) {
+      const dx = x0 + i * cell - node.x, dz = z0 + j * cell - node.z, d = Math.hypot(dx, dz);
+      if (d > R) continue;
+      const k = j * n + i, out = Math.max(0, d - band), base = ring.y(Math.atan2(dz, dx)) - 0.4;
       h[k] = clamp(h[k]!, base - out * 0.55, base + out * 0.8);
       if (out === 0) cap[k] = Math.min(cap[k]!, base);
       road[k] = Math.max(road[k]!, 1 - clamp((d - half) / 9, 0, 1));

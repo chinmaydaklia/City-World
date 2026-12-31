@@ -1,10 +1,12 @@
-import { demolish, emptyNetwork, pathOf, restyle, type Network } from './sim/network';
+import { demolish, emptyNetwork, pathOf, restyle, setControl, type Network } from './sim/network';
 import { commit, planRoute, type Draft, type Plan } from './sim/plan';
 import { structures, troughs, type Interval, type Span } from './sim/profile';
 import { reserveNetwork, type Space } from './sim/space';
 import { Terrain } from './sim/terrain';
 import { displaced, starterNetwork, townBuildings, type Building } from './sim/town';
+import { Traffic } from './sim/traffic';
 import { History } from './sim/history';
+import type { Control } from './sim/junction';
 import type { BridgeStyle } from './sim/roadTypes';
 
 export interface Box { x0: number; z0: number; x1: number; z1: number }
@@ -19,6 +21,7 @@ export class Game {
   troughs!: ReadonlyMap<number, Span[]>;
   space!: Space;
   gone = new Set<number>();
+  readonly traffic: Traffic;
   private readonly listeners: ((dirty: Box[]) => void)[] = [];
 
   constructor(public seed: number, net?: Network) {
@@ -27,6 +30,8 @@ export class Game {
     this.buildings = townBuildings(this.terrain, starter);
     this.history = new History(net ?? starter);
     this.derive();
+    this.traffic = new Traffic(this.net, this.buildings, this.gone, seed);
+    this.traffic.prime(130);
   }
   get net(): Network { return this.history.value; }
   get canUndo(): boolean { return this.history.canUndo; }
@@ -41,6 +46,7 @@ export class Game {
   }
   private changed(before: Network): void {
     this.derive();
+    this.traffic.setNetwork(this.net, this.gone);
     const dirty: Box[] = [];
     for (const [from, other] of [[before, this.net], [this.net, before]] as const) {
       for (const [id, s] of from.segs) {
@@ -48,6 +54,7 @@ export class Game {
         const p = pathOf(s);
         dirty.push({ x0: p.minX - 50, z0: p.minZ - 50, x1: p.maxX + 50, z1: p.maxZ + 50 });
       }
+      for (const [id, n] of from.nodes) if (other.nodes.get(id)?.ctl !== n.ctl) dirty.push({ x0: n.x - 60, z0: n.z - 60, x1: n.x + 60, z1: n.z + 60 });
     }
     for (const f of this.listeners) f(dirty);
   }
@@ -70,6 +77,7 @@ export class Game {
   build(plan: Plan, replace?: number): void { this.apply(commit(this.baseFor(replace), plan)); }
   demolish(ids: number[]): void { this.apply(demolish(this.net, ids)); }
   setBridge(id: number, bridge: BridgeStyle): void { this.apply(restyle(this.net, id, { bridge })); }
+  setControl(node: number, ctl: Control): void { this.apply(setControl(this.net, node, ctl)); }
   clearRoads(): void { this.apply({ ...emptyNetwork(), nextId: this.net.nextId }); }
   undo(): boolean { const b = this.net, ok = this.history.undo(); if (ok) this.changed(b); return ok; }
   redo(): boolean { const b = this.net, ok = this.history.redo(); if (ok) this.changed(b); return ok; }

@@ -25,7 +25,8 @@ export class Geo {
   tri(a: number, b: number, c: number): void { this.idx.push(a, b, c); }
   /** Flat quad, corners anticlockwise seen from the front. */
   quad(a: V3, b: V3, c: V3, d: V3, hex: number, kind: Kind, dim = 1): void {
-    const ux = b.x - a.x, uy = b.y - a.y, uz = b.z - a.z, wx = d.x - a.x, wy = d.y - a.y, wz = d.z - a.z;
+    // Across the diagonals, so a corner squeezed to nothing still faces the right way.
+    const ux = c.x - a.x, uy = c.y - a.y, uz = c.z - a.z, wx = d.x - b.x, wy = d.y - b.y, wz = d.z - b.z;
     let nx = uy * wz - uz * wy, ny = uz * wx - ux * wz, nz = ux * wy - uy * wx;
     const l = Math.hypot(nx, ny, nz) || 1;
     nx /= l; ny /= l; nz /= l;

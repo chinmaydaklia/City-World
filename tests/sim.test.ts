@@ -1,10 +1,11 @@
 import { describe, expect, it } from 'vitest';
 import { Arc, bend, dist, evalC, fitFreehand, minRadius, straight, subCurve, tangentArc, tangentC, type Cubic, type P2 } from '../src/sim/curve';
-import { armsOf, demolish, emptyNetwork, pathOf, type Network } from '../src/sim/network';
+import { armsOf, demolish, emptyNetwork, pathOf, setControl, type Network } from '../src/sim/network';
 import { build, commit, planRoute, type Draft } from '../src/sim/plan';
 import { structures, troughs } from '../src/sim/profile';
 import { reserveNetwork } from '../src/sim/space';
 import { rng, Terrain } from '../src/sim/terrain';
+import { starterNetwork } from '../src/sim/town';
 import { History } from '../src/sim/history';
 import { makeSave, parseSave } from '../src/save/format';
 
@@ -266,6 +267,19 @@ describe('saves', () => {
     expect([...r.network.segs]).toEqual([...net.segs]);
     expect([...r.network.nodes]).toEqual([...net.nodes]);
     expect(r.network.nextId).toBe(net.nextId);
+  });
+  it('keeps junction control and traffic level, and still opens older saves', () => {
+    const net = starterNetwork(new Terrain(7)), id = [...net.nodes.keys()][3]!, pack = (o: unknown) => JSON.parse(JSON.stringify(o));
+    const ctl = { kind: 'signals', green: [35, 10], split: false, ban: ['1>2'] } as const, n = setControl(net, id, ctl);
+    const r = parseSave(pack(makeSave(n, 7, 'T', 'busy')));
+    expect(r.network.nodes.get(id)!.ctl).toEqual(ctl);
+    expect(r.city.traffic.level).toBe('busy');
+    const old = pack(makeSave(net, 7, 'T'));
+    old.version = 1; delete old.cities[0].traffic;
+    expect(parseSave(old).city.traffic.level).toBe('normal');
+    const bad = pack(makeSave(n, 7, 'T'));
+    bad.cities[0].network.nodes[3].ctl.green = [1e9];
+    expect(() => parseSave(bad)).toThrow('damaged');
   });
   it('refuses foreign, newer and damaged files with a clear message', () => {
     expect(() => parseSave(null)).toThrow('not a City World');

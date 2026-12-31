@@ -1,8 +1,10 @@
 import { emptyNetwork, type NetNode, type Network, type Segment } from '../sim/network';
 import { ROAD_TYPES } from '../sim/roadTypes';
 import type { P2 } from '../sim/curve';
+import { MAX_GREEN, MIN_GREEN, type Control } from '../sim/junction';
+import { LEVELS, type Level } from '../sim/traffic';
 
-export const SAVE_VERSION = 1;
+export const SAVE_VERSION = 2;
 
 /** Where a long-distance route will join this city's network. Used from Stage 7. */
 export interface Gateway { id: number; mode: string; node: number }
@@ -13,6 +15,8 @@ export interface CitySave {
   seed: number;
   network: { nextId: number; nodes: NetNode[]; segs: Segment[] };
   gateways: Gateway[];
+  /** How busy the roads are. Junction control is kept on the network's nodes. */
+  traffic: { level: Level };
 }
 export interface Save { app: 'city-world'; version: number; savedAt: string; mode: 'sandbox' | 'challenge'; activeCity: number; cities: CitySave[] }
 
@@ -20,19 +24,25 @@ export function packNetwork(n: Network): CitySave['network'] {
   return { nextId: n.nextId, nodes: [...n.nodes.values()], segs: [...n.segs.values()] };
 }
 
-export function makeSave(net: Network, seed: number, name: string, now = new Date()): Save {
+export function makeSave(net: Network, seed: number, name: string, level: Level = 'normal', now = new Date()): Save {
   return {
     app: 'city-world', version: SAVE_VERSION, savedAt: now.toISOString(), mode: 'sandbox', activeCity: 1,
-    cities: [{ id: 1, name, origin: { x: 0, z: 0 }, seed, network: packNetwork(net), gateways: [] }],
+    cities: [{ id: 1, name, origin: { x: 0, z: 0 }, seed, network: packNetwork(net), gateways: [], traffic: { level } }],
   };
 }
 
 /** migrations[n] turns a version n save into version n + 1. */
-const migrations: Record<number, (s: Record<string, unknown>) => Record<string, unknown>> = {};
+const migrations: Record<number, (s: Record<string, unknown>) => Record<string, unknown>> = {
+  1: (s) => ({ ...s, version: 2, cities: Array.isArray(s['cities']) ? s['cities'].map((c: object) => ({ ...c, traffic: { level: 'normal' } })) : [] }),
+};
 
 export class SaveError extends Error {}
 const num = (v: unknown): v is number => typeof v === 'number' && Number.isFinite(v);
 const pt = (v: unknown): boolean => typeof v === 'object' && v !== null && num((v as P2).x) && num((v as P2).z);
+
+const control = (c: Control | undefined): boolean => c === undefined || (typeof c === 'object' && c !== null && ['auto', 'giveway', 'signals', 'roundabout'].includes(c.kind)
+  && (c.green === undefined || (Array.isArray(c.green) && c.green.length < 12 && c.green.every((g) => num(g) && g >= MIN_GREEN && g <= MAX_GREEN)))
+  && (c.split === undefined || typeof c.split === 'boolean') && (c.ban === undefined || (Array.isArray(c.ban) && c.ban.every((b) => typeof b === 'string'))));
 
 /** Checks a save completely before anything is replaced. Throws SaveError with a message for the player. */
 export function parseSave(raw: unknown): { save: Save; city: CitySave; network: Network } {
@@ -46,11 +56,11 @@ export function parseSave(raw: unknown): { save: Save; city: CitySave; network: 
   }
   const save = s as unknown as Save, bad = () => new SaveError('This save file is damaged.');
   const city = Array.isArray(save.cities) ? save.cities.find((c) => c?.id === save.activeCity) : undefined;
-  if (!city || !num(city.seed) || !city.network || !Array.isArray(city.network.nodes) || !Array.isArray(city.network.segs)) throw bad();
+  if (!city || !num(city.seed) || !city.network || !Array.isArray(city.network.nodes) || !Array.isArray(city.network.segs) || !city.traffic || !Object.hasOwn(LEVELS, city.traffic.level)) throw bad();
   const nodes = new Map<number, NetNode>(), segs = new Map<number, Segment>();
   let top = emptyNetwork().nextId;
   for (const n of city.network.nodes) {
-    if (!n || !num(n.id) || !pt(n) || !num(n.y)) throw bad();
+    if (!n || !num(n.id) || !pt(n) || !num(n.y) || !control(n.ctl)) throw bad();
     nodes.set(n.id, n);
     top = Math.max(top, n.id + 1);
   }

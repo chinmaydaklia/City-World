@@ -3,6 +3,10 @@ import { halfWidth, ROAD_TYPES, type BridgeStyle, type RoadType, type RoadTypeId
 import { pathOf } from '../sim/network';
 import { COST_FACTOR } from '../sim/roadTypes';
 import type { HandleId } from '../tools/draw';
+import { canTurn, armName, armViews, controlOf, fitRing, greenOf, MAX_GREEN, MIN_GREEN, phasesOf, type Control, type ControlKind } from '../sim/junction';
+import { lightFor } from '../sim/lanes';
+import { TOWN, VILLAGES, type Building } from '../sim/town';
+import { VEHICLES, type Level, type Vehicle } from '../sim/traffic';
 import type { CrossMode } from '../sim/plan';
 import type { Quality } from '../render/view';
 import './style.css';
@@ -30,6 +34,7 @@ const I = {
   road: '<path d="M8 3 4 21M16 3l4 18M12 4v3M12 11v3M12 18v3"/>',
   bin: '<path d="M4 7h16M9 7V4h6v3M6 7l1 13h10l1-13M10 11v5M14 11v5"/>',
   undo: '<path d="M8 5 4 9l4 4M4 9h9a6 6 0 0 1 0 12h-3"/>', redo: '<path d="m16 5 4 4-4 4M20 9h-9a6 6 0 0 0 0 12h3"/>',
+  flow: '<path d="M4 18c5 0 5-12 10-12h6M17 3l3 3-3 3M4 12h3M13 18h7"/>', pause: '<path d="M8 5v14M16 5v14"/>',
   menu: '<path d="M4 7h16M4 12h16M4 17h16"/>',
   day: '<circle cx="12" cy="12" r="4"/><path d="M12 3v2M12 19v2M3 12h2M19 12h2M5.6 5.6 7 7M17 17l1.4 1.4M18.4 5.6 17 7M7 17l-1.4 1.4"/>',
   evening: '<path d="M3 18h18M6 14a6 6 0 0 1 12 0M12 4v2M4.5 8 6 9.2M19.5 8 18 9.2M7 21.5h10"/>', night: '<path d="M19 14.5A8 8 0 0 1 9.500 5a7.500 7.500 0 1 0 9.500 9.500Z"/>',
@@ -67,6 +72,10 @@ export class UI {
   private readonly toastEl = h('div', { class: 'toast', role: 'status', hidden: true });
   private readonly nameEl = h('b'); private readonly infoEl = h('span');
   private readonly needle: SVGElement; private readonly flatBtn: HTMLButtonElement; private readonly timeBtn: HTMLButtonElement;
+  private readonly speeds: HTMLButtonElement[]; private readonly flowBtn: HTMLButtonElement; private readonly gaveUp: HTMLButtonElement;
+  private readonly tags = Array.from({ length: 8 }, () => h('div', { class: 'tag', hidden: true }));
+  private readonly pin = h('div', { class: 'pin', hidden: true }, h('i'));
+  private live: (() => void) | null = null; private tick = 0; private fromArm = 0; private turnsOpen = false;
   private key = ''; private toastT = 0; private turn = 0;
   readonly menu = h('dialog', { 'aria-label': 'Menu' });
   private readonly ask = h('dialog', { 'aria-label': 'Height' });
@@ -81,7 +90,9 @@ export class UI {
     this.dragCompass(compass);
     this.flatBtn = h('button', { 'aria-label': 'Straight-down view', click: () => app.toggleFlat() }, '2D');
     this.timeBtn = h('button', { 'aria-label': 'Change time of day', click: () => app.nextTime() });
-    const top = h('div', { class: 'top' }, h('button', { 'aria-label': 'Menu', click: () => this.openMenu() }, icon(I.menu)), compass, this.flatBtn, this.timeBtn);
+    const top = h('div', { class: 'top' }, h('button', { 'aria-label': 'Menu', click: () => this.openMenu() }, icon(I.menu)), compass, this.flatBtn, this.timeBtn, (this.flowBtn = h('button', { 'aria-label': 'Traffic view', click: () => app.toggleOverlay() }, icon(I.flow))));
+    this.speeds = ([0, 1, 2, 4] as const).map((v) => h('button', { 'aria-label': v ? `Speed ${v} times` : 'Pause', click: () => app.setSpeed(v) }, v ? `${v}×` : icon(I.pause, 18)));
+    this.gaveUp = h('button', { class: 'gave', hidden: true, click: () => app.showFailure() });
     this.wheel = h('div', { class: 'wheel hit', role: 'slider', tabindex: '0', 'aria-label': 'Height above ground', 'aria-orientation': 'vertical' }, this.ticks);
     this.val = h('button', { class: 'val', 'aria-label': 'Type an exact height', click: () => this.askHeight() });
     this.rail = h('div', { class: 'rail' }, this.wheel, this.val);
@@ -90,7 +101,7 @@ export class UI {
     this.guide = document.createElementNS('http://www.w3.org/2000/svg', 'svg');
     this.guide.setAttribute('class', 'guide');
     this.guide.innerHTML = '<line stroke="#35c9b6" stroke-width="2.500" stroke-dasharray="8 6"/>';
-    this.root.append(this.guide as unknown as Node, this.ring, this.knobs.a, this.knobs.b, this.knobs.m, h('div', { class: 'place' }, this.nameEl, this.infoEl), top, this.rail, h('div', { class: 'dock' }, this.panel, bar), this.lens, this.toastEl, this.menu, this.ask);
+    this.root.append(this.guide as unknown as Node, this.ring, this.knobs.a, this.knobs.b, this.knobs.m, ...this.tags, this.pin, h('div', { class: 'place' }, this.nameEl, this.infoEl, h('div', { class: 'speed', role: 'group', 'aria-label': 'Game speed' }, ...this.speeds), this.gaveUp), top, this.rail, h('div', { class: 'dock' }, this.panel, bar), this.lens, this.toastEl, this.menu, this.ask);
     this.lens.hidden = true;
     this.menu.addEventListener('click', (e) => { if (e.target === this.menu) this.menu.close(); });
   }
@@ -168,15 +179,23 @@ export class UI {
     this.flatBtn.setAttribute('aria-pressed', String(a.view.rig.flat));
     this.timeBtn.replaceChildren(icon(I[a.view.env.time]));
     this.nameEl.textContent = a.name;
+    this.speeds.forEach((b, i) => b.setAttribute('aria-pressed', String(a.speed === [0, 1, 2, 4][i])));
+    this.flowBtn.setAttribute('aria-pressed', String(a.overlay));
+    const jn = a.junction === null ? null : a.game.net.nodes.get(a.junction);
     const issue = p?.issues.find((i) => i.level === 'block') ?? p?.issues[0];
-    const key = JSON.stringify([a.mode, d.type, d.shape, d.snapping, d.active, d.sel, d.cross, d.bridge, d.midAuto, d.isBent, d.canBend, p && [p.length.toFixed(0), p.cost.toFixed(0), p.minRadius.toFixed(0), p.maxSlope.toFixed(3), issue?.text, p.crossings.length, p.structure.some((i) => i.kind === 'bridge'), a.lost], sel.map((s) => s.id + s.bridge)]);
+    const key = JSON.stringify([a.mode, d.type, d.shape, d.snapping, d.active, d.sel, d.cross, d.bridge, d.midAuto, d.isBent, d.canBend, p && [p.length.toFixed(0), p.cost.toFixed(0), p.minRadius.toFixed(0), p.maxSlope.toFixed(3), issue?.text, p.crossings.length, p.structure.some((i) => i.kind === 'bridge'), a.lost], sel.map((s) => s.id + s.bridge), jn && [jn.id, jn.ctl, this.fromArm, this.turnsOpen, a.arms(jn.id)?.arms.map((q) => q.arm.seg.id)], a.watched?.id, a.following, a.overlay, a.level]);
     if (key === this.key) return;
     this.key = key;
     this.panel.hidden = false;
+    this.live = null;
     if (a.mode === 'road') this.panel.replaceChildren(...(p ? this.draftRows() : this.typeRows()));
     else if (sel.length) this.panel.replaceChildren(...this.pickedRows());
+    else if (a.watched) this.panel.replaceChildren(...this.vehicleRows(a.watched));
+    else if (jn && a.arms(jn.id)) this.panel.replaceChildren(...this.junctionRows(jn.id));
+    else if (a.overlay && a.mode === 'look') this.panel.replaceChildren(...this.trafficRows());
     else if (a.mode === 'kill') this.panel.replaceChildren(h('div', { class: 'note' }, 'Tap the roads you want to demolish.'));
     else this.panel.hidden = true;
+    (this.live as (() => void) | null)?.();
   }
   private typeRows(): HTMLElement[] {
     const a = this.app, d = a.draw;
@@ -218,6 +237,67 @@ export class UI {
     return rows;
   }
 
+  // ---- Traffic panels ----
+  private trafficRows(): HTMLElement[] {
+    const a = this.app, cell = (l: string) => { const b = h('b', {}, '–'); return [b, h('div', {}, b, h('span', {}, l))] as const; };
+    const [on, onE] = cell('On the road'), [av, avE] = cell('Average'), [st, stE] = cell('Standing'), [ok, okE] = cell('Arrived');
+    this.live = () => {
+      const t = a.game.traffic, n = t.vehicles.length;
+      on.textContent = String(n); st.textContent = String(t.waiting()); ok.textContent = String(t.arrived);
+      av.textContent = n ? `${Math.round((t.vehicles.reduce((s, v) => s + v.v, 0) / n) * 3.6)} km/h` : '–';
+    };
+    return [h('div', { class: 'stats' }, onE, avE, stE, okE),
+      h('div', { class: 'row' }, h('span', { class: 'label' }, 'Jammed'), h('div', { class: 'ramp', role: 'img', 'aria-label': 'Red is jammed, yellow is slow, green is free' }), h('span', { class: 'label' }, 'Free')),
+      this.choices<Level>('Traffic', [['off', 'None'], ['quiet', 'Quiet'], ['normal', 'Normal'], ['busy', 'Busy'], ['rush', 'Rush']], a.level, (l) => a.setLevel(l))];
+  }
+  private place(b: Building | undefined): string {
+    if (!b) return 'an old address';
+    const kind = { house: 'a house', shop: 'a shop', flats: 'flats', office: 'an office', tower: 'a tower', shed: 'a workshop' }[b.kind], v = VILLAGES.find((q) => Math.hypot(q.x - b.x, q.z - b.z) < q.r * 1.6);
+    return `${kind} in ${v ? v.name : Math.hypot(b.x - TOWN.x, b.z - TOWN.z) < TOWN.r * 1.3 ? this.app.name : 'the countryside'}`;
+  }
+  private vehicleRows(v: Vehicle): HTMLElement[] {
+    const a = this.app, t = a.game.traffic, find = (id: number) => a.game.buildings.find((b) => b.id === id), now = h('span', { class: 'note' }), why = h('div', { class: 'note' });
+    this.live = () => {
+      now.textContent = `${Math.round(v.v * 3.6)} km/h`;
+      const e = v.path[0]!, n = v.path[1], c = n?.kind === 'turn' ? n.at : null, left = Math.max(1, Math.round((v.route.reduce((s, l) => s + t.linkTime(l), 0) - v.s / 10) / 60)), mins = Math.max(0, Math.round((t.time - v.born) / 60));
+      why.textContent = v.still > 1.5 ? (v.blocked ? 'Waiting: the road beyond the junction is full.' : e.kind === 'lane' && e.stop - v.s < 6 && c ? (lightFor(c, e.link.seg) === 'green' ? 'Giving way at the junction.' : 'Waiting at a red light.') : 'Waiting in a queue.') : `On the road ${mins} min, about ${left} min to go.`;
+    };
+    return [h('div', { class: 'row' }, h('h2', {}, VEHICLES[v.kind].name), now), h('div', {}, `From ${this.place(find(v.from))} to ${this.place(find(v.to))}`), why,
+      h('div', { class: 'row' }, h('button', { class: 'no', click: () => a.watch(null) }, 'Close'), h('button', { class: 'go', click: () => a.follow(!a.following) }, a.following ? 'Stop following' : 'Follow'))];
+  }
+  private junctionRows(id: number): HTMLElement[] {
+    const a = this.app, j = a.arms(id)!, ctl: Control = j.node.ctl ?? { kind: 'auto' }, real = controlOf(j), rows: HTMLElement[] = [], name = (seg: number) => armName(j.arms.findIndex((v) => v.arm.seg.id === seg));
+    const words = { none: 'No control', giveway: 'Side roads give way', signals: 'Traffic signals', roundabout: 'Roundabout' } as const;
+    rows.push(h('div', { class: 'row' }, h('h2', {}, 'Junction'), h('span', { class: 'note' }, words[real])));
+    const set = (c: Partial<Control>) => a.control({ ...ctl, ...c });
+    const kind = (k: ControlKind) => {
+      if (k === 'roundabout') { const f = fitRing(a.game.net, j.node, armViews(a.game.net, id)); if ('why' in f) { this.toast(f.why, 4500); return; } }
+      set({ kind: k });
+    };
+    rows.push(this.choices<ControlKind>('Control', [['auto', 'Auto'], ['giveway', 'Give way'], ['signals', 'Signals'], ['roundabout', 'Circle']], ctl.kind, kind));
+    if (real === 'signals') {
+      const phases = phasesOf(j), dots: HTMLElement[] = [];
+      phases.forEach((p, i) => {
+        const g = greenOf(j, i), dot = h('i', { class: 'lamp' }), put = (v: number) => set({ kind: 'signals', green: phases.map((_, k) => (k === i ? Math.min(MAX_GREEN, Math.max(MIN_GREEN, v)) : greenOf(j, k))) });
+        dots.push(dot);
+        rows.push(h('div', { class: 'row phase' }, dot, h('b', {}, p.map((v) => name(v.arm.seg.id)).join(' + ')), h('span', { class: 'label' }, 'green for'),
+          h('button', { class: 'no', disabled: g <= MIN_GREEN, 'aria-label': `Less green for ${p.map((v) => name(v.arm.seg.id)).join(' and ')}`, click: () => put(g - 5) }, '−'), h('output', {}, `${g} s`), h('button', { class: 'no', disabled: g >= MAX_GREEN, 'aria-label': `More green for ${p.map((v) => name(v.arm.seg.id)).join(' and ')}`, click: () => put(g + 5) }, '+')));
+      });
+      this.live = () => { const c = a.game.traffic.crossAt(id); if (c) dots.forEach((d, i) => { d.dataset['on'] = c.phase === i ? c.light : 'red'; }); };
+    }
+    if (this.turnsOpen) {
+      const inn = j.arms.filter((v) => !(ROAD_TYPES[v.arm.seg.type].oneWay && v.arm.atA)), out = j.arms.filter((v) => !(ROAD_TYPES[v.arm.seg.type].oneWay && !v.arm.atA)), from = inn[Math.min(this.fromArm, inn.length - 1)]!, ban = ctl.ban ?? [];
+      rows.push(this.choices<string>('Coming from', inn.map((v, i) => [String(i), name(v.arm.seg.id)] as const), String(inn.indexOf(from)), (v) => { this.fromArm = Number(v); this.refresh(); }));
+      rows.push(h('div', { class: 'row' }, h('span', { class: 'label' }, 'May go to'), h('div', { class: 'seg' }, ...out.filter((v) => v !== from && canTurn(j, from, v)).map((v) => {
+        const k = `${from.arm.seg.id}>${v.arm.seg.id}`, no = ban.includes(k);
+        return h('button', { 'aria-pressed': !no, 'aria-label': `${name(from.arm.seg.id)} to ${name(v.arm.seg.id)}`, click: () => set({ ban: no ? ban.filter((q) => q !== k) : [...ban, k] }) }, `${name(v.arm.seg.id)} ${no ? '✕' : '✓'}`);
+      }))));
+    }
+    rows.push(h('div', { class: 'row' }, h('button', { class: 'no', click: () => a.open(null) }, 'Close'), h('button', { class: 'chip', 'aria-pressed': this.turnsOpen, click: () => { this.turnsOpen = !this.turnsOpen; this.refresh(); } }, 'Turns'),
+      real === 'signals' ? h('button', { class: 'chip', 'aria-pressed': !!ctl.split, click: () => set({ kind: 'signals', split: !ctl.split, green: [] }) }, 'One road at a time') : null));
+    return rows;
+  }
+
   /** Height in pixels of the map that is not covered by the bottom panel. */
   get clearHeight(): number { return innerWidth > innerHeight && innerHeight < 520 ? innerHeight : this.panel.getBoundingClientRect().top; }
 
@@ -243,8 +323,24 @@ export class UI {
       const bottom = this.panel.offsetHeight + 84;
       this.rail.style.bottom = innerHeight < 520 ? '8px' : `calc(${bottom}px + var(--sb))`;
     }
+    const jn = a.junction === null ? null : a.arms(a.junction);
+    this.tags.forEach((t, i) => {
+      const v = jn?.arms[i], far = v && Math.max(v.trim + 6, 26 * rig.metresPerPixel), q = v && jn && rig.project({ x: jn.node.x + v.arm.dx * far!, y: jn.node.y + 1, z: jn.node.z + v.arm.dz * far! });
+      t.hidden = !q?.front;
+      if (q) { t.style.transform = `translate(${q.x}px,${q.y}px)`; if (t.textContent !== armName(i)) t.textContent = armName(i); }
+    });
+    const b = a.watched && a.game.traffic.places.byBuilding.get(a.watched.to), p = b && rig.project({ x: b.building.x, y: b.building.y + b.building.h, z: b.building.z });
+    this.pin.hidden = !p?.front;
+    if (p) this.pin.style.transform = `translate(${p.x}px,${p.y}px)`;
+    if (performance.now() - this.tick > 250) {
+      this.tick = performance.now();
+      this.live?.();
+      const f = a.game.traffic.failed;
+      this.gaveUp.hidden = f === 0;
+      if (f) this.gaveUp.textContent = `${f} trip${f > 1 ? 's' : ''} given up`;
+    }
     this.needle.style.transform = `rotate(${rig.yaw}rad)`;
-    const info = a.showFps ? `${Math.round(a.view.fps)} fps, ${a.view.pixelRatio.toFixed(2)}x` : 'Sandbox';
+    const info = a.showFps ? `${Math.round(a.view.fps)} fps, ${a.view.pixelRatio.toFixed(2)}x` : `${a.game.traffic.vehicles.length} vehicles`;
     if (this.infoEl.textContent !== info) this.infoEl.textContent = info;
   }
   /** Copies the picture under the finger into the magnifier. Must run straight after drawing. */

@@ -1,10 +1,11 @@
-// Plays Stage 1 with real touch events on a phone-sized screen.
+// Plays Stages 1 and 2 with real touch events on a phone-sized screen.
 // Usage: node tests/e2e/run.mjs [url] [screenshot folder]. Without a URL it serves docs/.
 import { createServer } from 'node:http';
 import { readFile } from 'node:fs/promises';
 import { createRequire } from 'node:module';
 import { extname, join, normalize } from 'node:path';
 import assert from 'node:assert/strict';
+import { trafficSteps } from './traffic.mjs';
 
 const { chromium } = createRequire(import.meta.url)('playwright');
 let url = process.argv[2], server;
@@ -172,6 +173,7 @@ try {
     if (shots) await page.screenshot({ path: `${shots}/9-edge.png` });
     await tap('Cancel');
   });
+  await trafficSteps({ page, ev, tap, look, step, shot, net, view, J, saved });
   await step('export, new city, refuse a damaged file, import', async () => {
     const [d] = await Promise.all([page.waitForEvent('download'), ev(() => app.exportFile())]);
     const text = await readFile(await d.path(), 'utf8');
@@ -193,7 +195,7 @@ try {
     assert.equal(await net(), saved);
   });
   assert.deepEqual(errors, []);
-  console.log('All Stage 1 phone checks passed');
+  console.log('All phone checks passed');
 } catch (e) {
   await shot('fail');
   console.error(e.message, errors);

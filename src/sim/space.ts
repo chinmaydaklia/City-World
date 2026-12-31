@@ -1,3 +1,4 @@
+import { junctionOf } from './junction';
 import { pathOf, type Network } from './network';
 import { kindAt, type Interval } from './profile';
 import { halfWidth } from './roadTypes';
@@ -49,6 +50,15 @@ export function reserveNetwork(net: Network, st: ReadonlyMap<number, Interval[]>
         owner: seg.id, x: q.x, z: q.z, r: w + (sunk ? 2.5 : 1),
         y0: k === 'bridge' ? q.y - 2 : k === 'tunnel' ? q.y - 1.5 : q.y - 60, y1: k === 'tunnel' ? q.y + 6 : Math.max(q.y, h) + 5,
       });
+    }
+  }
+  for (const n of net.nodes.values()) {
+    const ring = n.ctl?.kind === 'roundabout' ? junctionOf(net, n).ring : null;
+    if (!ring) continue;
+    const up = n.y - t.heightAt(n.x, n.z) > 3.2;
+    for (const [k, d, r] of [[16, ring.outer - 5, 8.5], [7, ring.outer * 0.45, 8], [1, 0, 6]] as const) for (let i = 0; i < k; i++) {
+      const a = (i / k) * Math.PI * 2;
+      space.add({ owner: -n.id, x: n.x + Math.cos(a) * d, z: n.z + Math.sin(a) * d, r, y0: up ? n.y - 2 : n.y - 60, y1: n.y + 5 });
     }
   }
   return space;

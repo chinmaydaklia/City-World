@@ -2,6 +2,10 @@ import * as THREE from 'three';
 import type { Box, Game } from '../game';
 import { Buildings } from './buildings';
 import { Rig, type Pose } from './camera';
+import { Flow } from './flow';
+import { Signals } from './signals';
+import { Vehicles } from './vehicles';
+import type { Vehicle } from '../sim/traffic';
 import { Env, type TimeOfDay } from './env';
 import { Holes } from './holes';
 import { Land } from './land';
@@ -10,10 +14,10 @@ import { Roads } from './roads';
 import { Trees } from './trees';
 
 export type Quality = 'low' | 'medium' | 'high';
-const SET: Record<Quality, { ratio: number; shadow: number; detail: number; trees: number; near: number; fine: number }> = {
-  low: { ratio: 1, shadow: 0, detail: 1.3, trees: 500, near: 160, fine: 220 },
-  medium: { ratio: 1.5, shadow: 1536, detail: 1.9, trees: 950, near: 300, fine: 420 },
-  high: { ratio: 2, shadow: 2048, detail: 2.4, trees: 1500, near: 480, fine: 800 },
+const SET: Record<Quality, { ratio: number; shadow: number; detail: number; trees: number; near: number; fine: number; cars: number }> = {
+  low: { ratio: 1, shadow: 0, detail: 1.3, trees: 500, near: 160, fine: 220, cars: 70 },
+  medium: { ratio: 1.5, shadow: 1536, detail: 1.9, trees: 950, near: 300, fine: 420, cars: 130 },
+  high: { ratio: 2, shadow: 2048, detail: 2.4, trees: 1500, near: 480, fine: 800, cars: 220 },
 };
 
 /** Owns the renderer and everything drawn for one city. */
@@ -32,6 +36,13 @@ export class View {
   showTunnels = false;
   private city: THREE.Group | null = null;
   private readonly holes = new Holes();
+  private readonly vehicles = new Vehicles();
+  private readonly signals = new Signals();
+  readonly flow = new Flow();
+  /** How far the simulation is into its next step, 0 to 1, and how fast it runs. */
+  part = 1; running = 1;
+  /** The vehicle whose trip is shown. */
+  watched: Vehicle | null = null;
   private lastShadow = '';
   private frames = 0;
 
@@ -42,7 +53,7 @@ export class View {
     this.renderer.shadowMap.autoUpdate = false;
     this.env = new Env(this.scene, this.renderer);
     this.rig = new Rig(game.terrain);
-    this.scene.add(this.rig.cam);
+    this.scene.add(this.rig.cam, this.vehicles.group, this.signals.mesh, this.flow.group);
     this.load(game);
     this.setQuality('medium');
   }
@@ -117,6 +128,11 @@ export class View {
     this.roads.update(this.rig.dist);
     this.roads.ghosts.visible = this.showTunnels;
     if (!draw) return;
+    const t = this.game.traffic, mpp = this.rig.metresPerPixel;
+    this.vehicles.update(t, 1 - this.part, this.rig.cam, this.rig.dist, s.cars);
+    this.signals.update(t.graph, this.rig.dist);
+    this.flow.update(t, dt, this.rig.dist, mpp, this.running);
+    this.flow.showRoute(t, this.watched, mpp);
     if (s.shadow) this.shadows();
     // Resizing clears the canvas, so it has to happen before drawing.
     this.adapt(dt);

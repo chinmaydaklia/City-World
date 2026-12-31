@@ -1,7 +1,8 @@
 import { Arc, evalC, minRadius, tangentC, type Cubic, type P2, type P3 } from './curve';
+import type { Control } from './junction';
 import type { BridgeStyle, RoadTypeId } from './roadTypes';
 
-export interface NetNode extends P3 { readonly id: number }
+export interface NetNode extends P3 { readonly id: number; /** How traffic is controlled here, when the player has chosen. */ readonly ctl?: Control }
 
 /** Immutable. `mode` leaves room for rail, metro and other networks. */
 export interface Segment {
@@ -184,4 +185,9 @@ export function restyle(net: Network, id: number, change: Partial<Pick<Segment, 
   const old = net.segs.get(id);
   if (!old) return net;
   return { ...net, segs: new Map(net.segs).set(id, { ...old, ...change }) };
+}
+
+export function setControl(net: Network, id: number, ctl: Control): Network {
+  const n = net.nodes.get(id);
+  return n ? { ...net, nodes: new Map(net.nodes).set(id, { ...n, ctl }) } : net;
 }
