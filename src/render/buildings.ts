@@ -4,22 +4,33 @@ import type { Game } from '../game';
 import { design } from './architect';
 import { GLSL, useShared } from './env';
 import { Mesh } from './shapes';
+import { Sites, type Cut } from './sites';
 
 const CHUNK = 260, ROUGH = 1900;
 
-function facade(): THREE.Material {
-  const m = new THREE.MeshLambertMaterial({ vertexColors: true });
+/** Walls, windows and roofs. With `cut`, only the part between two heights is drawn, for buildings going up. */
+function facade(cut?: Cut): THREE.Material {
+  const m = new THREE.MeshLambertMaterial({ vertexColors: true, side: cut ? THREE.DoubleSide : THREE.FrontSide });
+  if (cut) m.defines = { CUT: '' };
   m.onBeforeCompile = (s) => {
     useShared(s);
+    if (cut) { s.uniforms['uHi'] = cut.hi; s.uniforms['uLo'] = cut.lo; }
     s.vertexShader = s.vertexShader.replace('#include <common>', `#include <common>
       attribute vec2 wall; attribute vec4 info; varying vec2 vU; varying vec3 vW,vWN; flat varying vec3 vI;`)
       .replace('#include <begin_vertex>', `#include <begin_vertex>
       vU=wall; vI=info.xyz; vW=(modelMatrix*vec4(position,1.)).xyz; vWN=normal;`);
     s.fragmentShader = s.fragmentShader.replace('#include <common>', `#include <common>
       varying vec2 vU; varying vec3 vW,vWN; flat varying vec3 vI; vec3 vGlow; ${GLSL}
+      #ifdef CUT
+      uniform float uHi,uLo;
+      #endif
       vec2 boxIn(vec2 p,vec2 lo,vec2 hi,vec2 px){ return smoothstep(lo-px,lo+px,p)*(1.-smoothstep(hi-px,hi+px,p)); }`)
       .replace('#include <color_fragment>', `#include <color_fragment>
       vGlow=vec3(0.);
+      #ifdef CUT
+      if(vW.y>uHi||vW.y<uLo) discard;
+      if(!gl_FrontFacing) diffuseColor.rgb=vec3(.21,.2,.185); else
+      #endif
       { float face=floor(vI.x+.5), id=vI.y*.37; vec3 N=normalize(vWN), V=normalize(cameraPosition-vW);
         vec3 grain=texture2D(uNoise,(abs(N.y)>.5?vW.xz:vec2(vW.x+vW.z,vW.y*.35))/23.+id).rgb;
         vec2 fw=fwidth(vU)+1e-4; float px=max(fw.x,fw.y);
@@ -76,24 +87,40 @@ function facade(): THREE.Material {
   return m;
 }
 
-interface Chunk { list: Building[]; x: number; z: number; key: string; far: THREE.Mesh | null; near: THREE.Mesh | null; /** Simplest version, for a town seen from high up. */ rough: THREE.Mesh | null }
+interface Chunk {
+  list: Building[]; x: number; z: number; key: string; far: THREE.Mesh | null; near: THREE.Mesh | null;
+  /** Simplest version, for a town seen from high up. */
+  rough: THREE.Mesh | null;
+  /** Buildings have been finished or cleared since it was made. */
+  stale: boolean;
+}
+/** A chunk being made, a few buildings per frame so that moving stays smooth. */
+interface Job { c: Chunk; list: Building[]; near: boolean; m: Mesh; i: number; /** The light version, ready and waiting for the detailed one. */ far: Mesh | null }
 
-/** Scenery buildings. Every chunk has a light version, and a detailed one made only when the eye is close. */
+/** All buildings. Every chunk has a light version, and a detailed one made only when the eye is close. */
 export class Buildings {
   readonly group = new THREE.Group();
   private readonly chunks = new Map<string, Chunk>();
   private readonly mat = facade();
-  /** True while detailed buildings nearby are still waiting to be made. */
+  private readonly sites: Sites;
+  private readonly seen = new Map<number, Building>();
+  /** True while buildings nearby are still waiting to be made. */
   busy = false;
+  /** Goes up whenever what stands here looks different. */
+  version = 0;
 
   constructor(private readonly game: Game) {
-    for (const b of game.buildings) {
-      const ix = Math.floor(b.x / CHUNK), iz = Math.floor(b.z / CHUNK), k = `${ix},${iz}`;
-      let c = this.chunks.get(k);
-      if (!c) this.chunks.set(k, (c = { list: [], x: (ix + 0.5) * CHUNK, z: (iz + 0.5) * CHUNK, key: '?', far: null, near: null, rough: null }));
-      c.list.push(b);
-    }
+    this.sites = new Sites(game, facade);
+    this.group.add(this.sites.group);
+    for (const b of game.buildings) { this.seen.set(b.id, b); if (b.until !== undefined) this.sites.add(b, false); else this.chunkOf(b).list.push(b); }
     this.sync();
+  }
+  get rising(): number { return this.sites.size; }
+  private chunkOf(b: Building): Chunk {
+    const ix = Math.floor(b.x / CHUNK), iz = Math.floor(b.z / CHUNK), k = `${ix},${iz}`;
+    let c = this.chunks.get(k);
+    if (!c) this.chunks.set(k, (c = { list: [], x: (ix + 0.5) * CHUNK, z: (iz + 0.5) * CHUNK, key: '?', far: null, near: null, rough: null, stale: false }));
+    return c;
   }
   private design(b: Building, m: Mesh, f: Mesh | null): void { if (!this.game.gone.has(b.id)) design(b, this.game.terrain, m, f, this.game.shapes.get(b.id)); }
   private put(c: Chunk, m: Mesh): THREE.Mesh | null {
@@ -110,9 +137,11 @@ export class Buildings {
     return this.put(c, m);
   }
   private drop(o: THREE.Mesh | null): null { o?.removeFromParent(); o?.geometry.dispose(); return null; }
+  private look(b: Building): string { const sh = this.game.shapes.get(b.id); return this.game.gone.has(b.id) ? `${b.id}` : sh ? `${b.id}${JSON.stringify(sh)}` : ''; }
+  /** After roads have changed: what gave way, came back or was reshaped is shown at once. */
   sync(): void {
     for (const c of this.chunks.values()) {
-      const key = c.list.map((b) => { const sh = this.game.shapes.get(b.id); return this.game.gone.has(b.id) ? `${b.id}` : sh ? `${b.id}${JSON.stringify(sh)}` : ''; }).join('');
+      const key = c.list.map((b) => this.look(b)).join('');
       if (key === c.key) continue;
       c.key = key;
       if (this.job?.c === c) this.job = null;
@@ -120,17 +149,36 @@ export class Buildings {
       this.drop(c.far); c.near = this.drop(c.near); c.rough = this.drop(c.rough);
       c.far = this.make(c, false);
       if (near) { c.near = this.make(c, true); if (c.far) c.far.visible = c.near === null; }
+      c.stale = false;
+      for (const b of c.list) this.sites.remove(b.id);
+      this.version++;
     }
   }
-  /** Detailed chunk being made, a few buildings per frame so that moving stays smooth. */
-  private job: { c: Chunk; m: Mesh; i: number } | null = null;
+  /** After buildings have been started, finished or cleared. Chunks catch up over the next frames. */
+  grow(eye: THREE.Vector3, reach: number): void {
+    const now = new Set<number>();
+    for (const b of this.game.buildings) {
+      now.add(b.id);
+      if (!this.seen.has(b.id)) { this.seen.set(b.id, b); this.sites.add(b, Math.hypot(eye.x - b.x, eye.y - b.y, eye.z - b.z) < reach); }
+      if (b.until === undefined && this.sites.has(b.id)) { const c = this.chunkOf(b); if (!c.list.includes(b)) { c.list.push(b); c.stale = true; } }
+    }
+    for (const [id, b] of this.seen) if (!now.has(id)) {
+      this.seen.delete(id); this.sites.remove(id);
+      const c = this.chunkOf(b);
+      if (c.list.includes(b)) { c.list = c.list.filter((o) => o !== b); c.stale = true; }
+    }
+    this.version++;
+  }
+  private job: Job | null = null;
   /** Swaps in detail within `reach` metres, nearest first, spending about `ms` per frame on it. */
-  update(eye: THREE.Vector3, reach: number, ms: number): void {
+  update(eye: THREE.Vector3, reach: number, ms: number, now: number, clock: number): void {
+    this.sites.update(now, eye, Math.max(420, reach * 1.6), clock);
     let next: Chunk | null = null, best = Infinity;
     const end = performance.now() + ms;
     for (const c of this.chunks.values()) {
+      const d = Math.hypot(Math.max(0, Math.abs(eye.x - c.x) - CHUNK / 2), Math.max(0, eye.y - (c.far?.geometry.boundingSphere!.center.y ?? 20)), Math.max(0, Math.abs(eye.z - c.z) - CHUNK / 2));
+      if (c.stale && d * 0.5 < best) { best = d * 0.5; next = c; }
       if (!c.far) continue;
-      const d = Math.hypot(Math.max(0, Math.abs(eye.x - c.x) - CHUNK / 2), Math.max(0, eye.y - c.far.geometry.boundingSphere!.center.y), Math.max(0, Math.abs(eye.z - c.z) - CHUNK / 2));
       if (c.near && d > reach * 1.25) c.near = this.drop(c.near);
       if (!c.near && d < reach && d < best) { best = d; next = c; }
       if (d > ROUGH && !c.rough && performance.now() < end) c.rough = this.make(c, false, true);
@@ -138,13 +186,25 @@ export class Buildings {
       if (c.rough) c.rough.visible = rough;
       c.far.visible = !c.near && !rough;
     }
-    this.busy = next !== null;
+    this.busy = next !== null || this.sites.waiting;
     if (!next) { this.job = null; return; }
-    const j = (this.job ??= { c: next, m: new Mesh(), i: 0 });
-    while (j.i < j.c.list.length && performance.now() < end) { const b = j.c.list[j.i++]!; this.design(b, j.m, j.m); }
-    if (j.i < j.c.list.length) return;
-    j.c.near = this.put(j.c, j.m);
-    if (j.c.near) j.c.far!.visible = false;
+    // A chunk being refreshed is finished first, or a busy city would never get there.
+    if (!this.job || (this.job.c !== next && !this.job.c.stale)) this.job = { c: next, list: [...next.list], near: !next.stale, m: new Mesh(), i: 0, far: null };
+    const j = this.job, { c } = j;
+    while (j.i < j.list.length && performance.now() < end) { const b = j.list[j.i++]!; this.design(b, j.m, j.near ? j.m : null); }
+    if (j.i < j.list.length) return;
+    if (!j.near && c.near) { j.far = j.m; j.m = new Mesh(); j.near = true; j.i = 0; return; }
+    if (j.far || !j.near) {
+      // Old and new change places in the same frame, and finished buildings move in from their sites.
+      this.drop(c.far); c.rough = this.drop(c.rough);
+      c.far = this.put(c, j.far ?? j.m);
+      for (const b of j.list) this.sites.remove(b.id);
+      c.key = j.list.map((b) => this.look(b)).join('');
+      c.stale = j.list.length !== c.list.length || j.list.some((b, i) => b !== c.list[i]);
+      this.version++;
+    }
+    if (j.near) { this.drop(c.near); c.near = this.put(c, j.m); }
+    if (c.near && c.far) c.far.visible = false;
     this.job = null;
   }
 }

@@ -1,4 +1,8 @@
-import type { App } from '../app';
+import { BRUSHES, type App } from '../app';
+import { offerOf, type Need } from '../sim/access';
+import { firstFrom, nextUp } from '../sim/growth';
+import { zoneAt, ZONE_NAMES, ZONES, type ZoneId } from '../sim/zones';
+import { ZONE_COLOURS } from '../render/zones';
 import { halfWidth, kindOf, ROAD_TYPES, widths, type BridgeStyle, type RoadType, type RoadTypeId } from '../sim/roadTypes';
 import { pathOf, roadOf } from '../sim/network';
 import { COST_FACTOR } from '../sim/roadTypes';
@@ -34,6 +38,7 @@ const icon = (d: string, size = 22): SVGElement => {
 const I = {
   look: '<path d="M12 3v18M3 12h18M12 3l-3 3M12 3l3 3M12 21l-3-3M12 21l3-3M3 12l3-3M3 12l3 3M21 12l-3-3M21 12l-3 3"/>',
   road: '<path d="M8 3 4 21M16 3l4 18M12 4v3M12 11v3M12 18v3"/>',
+  zone: '<path d="M4 20V10l5-4 5 4v10zM14 20V4h6v16zM2 20h20M8 20v-4h2v4M17 8v.01M17 12v.01M17 16v.01"/>',
   bin: '<path d="M4 7h16M9 7V4h6v3M6 7l1 13h10l1-13M10 11v5M14 11v5"/>',
   undo: '<path d="M8 5 4 9l4 4M4 9h9a6 6 0 0 1 0 12h-3"/>', redo: '<path d="m16 5 4 4-4 4M20 9h-9a6 6 0 0 0 0 12h3"/>',
   flow: '<path d="M4 18c5 0 5-12 10-12h6M17 3l3 3-3 3M4 12h3M13 18h7"/>', pause: '<path d="M8 5v14M16 5v14"/>',
@@ -63,6 +68,29 @@ function cut(t: RoadType): HTMLElement {
   d.innerHTML = `<svg width="${W * 0.86}" height="${H}" viewBox="0 0 ${W} ${H}" preserveAspectRatio="xMidYMid slice" style="border-radius:6px" aria-hidden="true">${m}</svg>`;
   return d;
 }
+
+/** Small picture of what a zone builds, on its own colour. */
+const ZONE_ART: Record<ZoneId | 'none', string> = {
+  homes: '<path d="M14 27V17l9-7 9 7v10zM40 27V19l7-5 7 5v8z"/><path d="M21 27v-6h4v6" fill="#14282e"/>',
+  shops: '<path d="M10 27V13h22v14zM38 27V6h18v21z"/><path d="M9 13h24l-2 5H11zM42 11h10M42 16h10M42 21h10" fill="#14282e" stroke="#14282e" stroke-width="1.500"/>',
+  core: '<path d="M14 27V12h9v15zM27 27V5l6-3 6 3v22zM43 27V9h11v18z"/><path d="M33 7v17M17 16v8M48 13v11" stroke="#14282e" stroke-width="1.800"/>',
+  works: '<path d="M10 27V16l10-6v6l10-6v6l10-6v17zM45 27V4h5v23z"/>',
+  farm: '<path d="M10 27V16l8-7 8 7v11zM30 27v-9a4 4 0 0 1 8 0v9z"/><path d="M43 27c0-9 1-12 3-15M50 27c0-9 1-12 3-15M57 27c0-9 1-12 3-15" fill="none" stroke-width="2.500"/>',
+  village: '<path d="M8 27v-7l6-5 6 5v7zM25 27v-9l7-6 7 6v9zM45 27v-7l6-5 6 5v7z"/>',
+  none: '<path d="M26 8l18 15M44 8L26 23" stroke="#f0f5f2" stroke-width="3"/>',
+};
+const zoneArt = (z: ZoneId | null): HTMLElement => {
+  const d = h('span', { class: 'cut' }), c = z ? ZONE_COLOURS[ZONES.indexOf(z)]! : '#45626a';
+  d.innerHTML = `<svg width="62" height="30" viewBox="0 0 66 30" aria-hidden="true"><rect width="66" height="30" rx="6" fill="${c}"/><g fill="#fff" stroke="#fff" stroke-width=".6" stroke-linejoin="round">${ZONE_ART[z ?? 'none']}</g></svg>`;
+  return d;
+};
+const ZONE_HINT: Record<ZoneId, string> = {
+  homes: 'Houses, then flats where work and shops are close', shops: 'Shops, then offices where many people can reach them', core: 'Towers, only where the roads are excellent',
+  works: 'Workshops, then factories. They send out trucks', farm: 'Fields, barns and grain stores. Tractors are slow', village: 'Houses and small shops. Grows into a town when well connected',
+};
+const KIND: Record<Building['kind'], string> = { house: 'House', shop: 'Shop', flats: 'Flats', office: 'Office', tower: 'Tower', shed: 'Workshop', barn: 'Farm' };
+const NEED: Record<Need, string> = { people: 'People', jobs: 'Work', shops: 'Shops', goods: 'Goods' };
+const rating = (v: number): string => (v < 0.3 ? 'Poor' : v < 0.5 ? 'Fair' : v < 0.72 ? 'Good' : 'Excellent');
 
 /** Small plan of a ready-made junction. */
 function plan(p: PieceSpec): HTMLElement {
@@ -108,7 +136,7 @@ export class UI {
   constructor(private readonly app: App) {
     const b = (id: string, label: string, ic: string, f: () => void) => (this.bar[id] = h('button', { click: f, 'aria-label': label }, icon(ic), label));
     const bar = h('nav', { class: 'bar hit', 'aria-label': 'Tools' },
-      b('look', 'Explore', I.look, () => app.setMode('look')), b('road', 'Roads', I.road, () => app.setMode('road')), b('kill', 'Demolish', I.bin, () => app.setMode('kill')),
+      b('look', 'Explore', I.look, () => app.setMode('look')), b('road', 'Roads', I.road, () => app.setMode('road')), b('zone', 'Zones', I.zone, () => app.setMode('zone')), b('kill', 'Demolish', I.bin, () => app.setMode('kill')),
       h('span', { class: 'gap' }), b('undo', 'Undo', I.undo, () => app.undo()), b('redo', 'Redo', I.redo, () => app.redo()));
     this.needle = icon('<path d="M12 3l4 9H8z" fill="#ff7a68" stroke="none"/><path d="M12 21l4-9H8z" fill="currentColor" stroke="none"/>', 28);
     const compass = h('button', { class: 'compass', 'aria-label': 'Compass. Tap for north, drag to turn and tilt' }, this.needle);
@@ -188,7 +216,7 @@ export class UI {
       h('button', { class: 'chip', click: () => file.click() }, 'Open a saved file'), file,
       h('button', { class: 'chip', click: () => { a.clearRoads(); close(); } }, 'Remove all roads (can be undone)'), fresh,
       h('dl', { class: 'help' },
-        ...([['Move', 'One finger in Explore, two while drawing'], ['Zoom, turn', 'Pinch and twist with two fingers'], ['Tilt', 'In Explore, slide two fingers up or down. Or drag the compass'], ['Draw', 'Choose Roads, then drag. Pull the middle handle to curve'], ['Height', 'Tap a handle, then use the wheel or a height button'], ['Edit', 'In Explore, tap a road to change its type, curve, ends or height'], ['Auto-join', 'When on, a new road joins roads and junctions near its ends']] as const).flatMap(([t, d]) => [h('dt', {}, t), h('dd', {}, d)]))));
+        ...([['Move', 'One finger in Explore, two while drawing'], ['Zoom, turn', 'Pinch and twist with two fingers'], ['Tilt', 'In Explore, slide two fingers up or down. Or drag the compass'], ['Draw', 'Choose Roads, then drag. Pull the middle handle to curve'], ['Height', 'Tap a handle, then use the wheel or a height button'], ['Edit', 'In Explore, tap a road to change its type, curve, ends or height'], ['Zones', 'Choose Zones, pick a kind, then paint beside a road. Better roads bring bigger buildings'], ['Buildings', 'In Explore, tap one to see what it lacks'], ['Auto-join', 'When on, a new road joins roads and junctions near its ends']] as const).flatMap(([t, d]) => [h('dt', {}, t), h('dd', {}, d)]))));
     if (!m.open) m.showModal();
   }
 
@@ -208,14 +236,17 @@ export class UI {
     this.flowBtn.setAttribute('aria-pressed', String(a.overlay));
     const jn = a.junction === null ? null : a.game.net.nodes.get(a.junction);
     const issue = p?.issues.find((i) => i.level === 'block') ?? p?.issues[0];
-    const key = JSON.stringify([a.mode, d.type, d.shape, d.snapping, d.merge, d.canMerge, d.active, d.sel, d.cross, d.bridge, d.midAuto, d.isBent, d.canBend, a.shelf, a.piece && [a.piece.spec.id, a.piece.why, a.piece.on, a.piece.roads.length, Math.round(a.piece.cost / 1e5)], p && [p.length.toFixed(0), p.cost.toFixed(0), p.minRadius.toFixed(0), p.maxSlope.toFixed(3), issue?.text, p.crossings.length, p.structure.some((i) => i.kind === 'bridge'), a.lost, p.meet, p.choices, p.met.map((m) => m.how)], sel.map((s) => s.id + s.bridge + s.type), jn && [jn.id, jn.ctl, this.fromArm, this.turnsOpen, a.arms(jn.id)?.arms.map((q) => q.arm.seg.id)], a.watched?.id, a.following, a.overlay, a.level]);
+    const key = JSON.stringify([a.mode, d.type, d.shape, d.snapping, d.merge, d.canMerge, d.active, d.sel, d.cross, d.bridge, d.midAuto, d.isBent, d.canBend, a.shelf, a.piece && [a.piece.spec.id, a.piece.why, a.piece.on, a.piece.roads.length, Math.round(a.piece.cost / 1e5)], p && [p.length.toFixed(0), p.cost.toFixed(0), p.minRadius.toFixed(0), p.maxSlope.toFixed(3), issue?.text, p.crossings.length, p.structure.some((i) => i.kind === 'bridge'), a.lost, p.meet, p.choices, p.met.map((m) => m.how)], sel.map((s) => s.id + s.bridge + s.type), jn && [jn.id, jn.ctl, this.fromArm, this.turnsOpen, a.arms(jn.id)?.arms.map((q) => q.arm.seg.id)], a.watched?.id, a.looked, a.looked !== null && a.game.building(a.looked)?.until, a.zone, a.brush, a.following, a.overlay, a.level]);
     if (key === this.key) return;
     this.key = key;
     this.panel.hidden = false;
     this.live = null;
-    if (a.mode === 'road') this.panel.replaceChildren(...(a.shelf ? this.shelfRows() : p ? this.draftRows() : this.typeRows()));
+    const seen = a.looked === null ? undefined : a.game.building(a.looked);
+    if (a.mode === 'zone') this.panel.replaceChildren(...this.zoneRows());
+    else if (a.mode === 'road') this.panel.replaceChildren(...(a.shelf ? this.shelfRows() : p ? this.draftRows() : this.typeRows()));
     else if (sel.length) this.panel.replaceChildren(...this.pickedRows());
     else if (a.watched) this.panel.replaceChildren(...this.vehicleRows(a.watched));
+    else if (seen) this.panel.replaceChildren(...this.buildingRows(seen));
     else if (jn && a.arms(jn.id)) this.panel.replaceChildren(...this.junctionRows(jn.id));
     else if (a.overlay && a.mode === 'look') this.panel.replaceChildren(...this.trafficRows());
     else if (a.mode === 'kill') this.panel.replaceChildren(h('div', { class: 'note' }, 'Tap the roads you want to demolish.'));
@@ -313,13 +344,45 @@ export class UI {
       h('div', { class: 'row' }, h('span', { class: 'label' }, 'Jammed'), h('div', { class: 'ramp', role: 'img', 'aria-label': 'Red is jammed, yellow is slow, green is free' }), h('span', { class: 'label' }, 'Free')),
       this.choices<Level>('Traffic', [['off', 'None'], ['quiet', 'Quiet'], ['normal', 'Normal'], ['busy', 'Busy'], ['rush', 'Rush']], a.level, (l) => a.setLevel(l))];
   }
+  // ---- Zones and buildings ----
+  private zoneRows(): HTMLElement[] {
+    const a = this.app, list = h('div', { class: 'types zones', role: 'group', 'aria-label': 'Zone' }, ...[...ZONES, null].map((z) => h('button', { 'aria-pressed': a.zone === z, 'aria-label': z ? `${ZONE_NAMES[z]}. ${ZONE_HINT[z]}` : 'Clear zones', click: () => a.setZone(z) }, zoneArt(z), z ? ZONE_NAMES[z] : 'Clear')));
+    const keep = this.panel.querySelector('.types')?.scrollLeft ?? 0;
+    requestAnimationFrame(() => { list.scrollLeft = keep; });
+    const bar = (t: string) => { const i = h('i'); return [i, h('div', {}, h('span', {}, t), h('div', { class: 'want' }, i))] as const; };
+    const [hm, hE] = bar('Homes'), [wk, wE] = bar('Work'), [sh, sE] = bar('Shops');
+    this.live = () => { const d = a.game.growth.access.demand(); hm.style.width = `${d.homes * 100}%`; wk.style.width = `${d.work * 100}%`; sh.style.width = `${d.shops * 100}%`; };
+    return [list, this.choices<keyof typeof BRUSHES>('Brush', [['small', 'Small'], ['medium', 'Medium'], ['large', 'Large']], a.brush, (b) => a.setBrush(b)),
+      h('div', { class: 'row wants' }, h('span', { class: 'label' }, 'City wants'), hE, wE, sE),
+      h('div', { class: 'note' }, a.zone ? `${ZONE_HINT[a.zone]}. Paint beside a road.` : 'Paint to clear zones. Buildings already there stay.')];
+  }
+  private buildingRows(b: Building): HTMLElement[] {
+    const a = this.app, g = a.game, o = offerOf(b), zone = zoneAt(g.zones, b.x, b.z), state = h('span', { class: 'note' }), why = h('div', { class: 'note' }), cells = h('div', { class: 'stats' });
+    const has = [o.people ? `Home to ${o.people} people` : '', o.jobs ? `${o.people ? 'work' : 'Work'} for ${o.jobs}` : ''].filter(Boolean).join(', ');
+    this.live = () => {
+      state.textContent = b.until === undefined ? (zone ? `${ZONE_NAMES[zone]} zone` : '') : `Being built, ${Math.round(Math.min(1, (g.now - b.from!) / (b.until - b.from!)) * 100)}%`;
+      const at = g.traffic.places.byBuilding.get(b.id);
+      if (!at) { why.textContent = b.until === undefined ? 'No road reaches this building, so nobody can come or go.' : 'Trips begin once it is finished.'; cells.replaceChildren(); return; }
+      const z = zone ?? ({ house: 'homes', flats: 'homes', shop: 'shops', office: 'shops', tower: 'core', shed: 'works', barn: 'farm' } as const)[b.kind], { score, lacks, reach } = g.growth.access.score(at.link, at.s / at.link.lanes[0]!.length, z);
+      cells.replaceChildren(...(['jobs', 'shops', 'people', 'goods'] as const).map((k) => h('div', { class: reach[k] < 0.3 ? 'warn' : '' }, h('b', {}, rating(reach[k])), h('span', {}, NEED[k]))));
+      const up = zone && nextUp(b, zone), wants = { people: 'for people to get here', jobs: 'to work', shops: 'to the shops', goods: 'for goods to arrive' }[lacks];
+      why.textContent = !zone ? 'Not in a zone, so it stays as it is. Paint a zone over it to let it grow.' : !up ? 'This is as big as this zone builds.'
+        : score < firstFrom(zone) ? `Too cut off for anything new here. It needs a quicker way ${wants}.`
+          : score < up.from ? `To grow into ${{ house: 'a house', shop: 'a shop', flats: 'flats', office: 'an office', tower: 'a tower', shed: 'a factory', barn: 'a farm' }[up.kind]}, it needs a quicker way ${wants}.` : 'Well connected. It may be rebuilt bigger.';
+    };
+    return [h('div', { class: 'row' }, h('h2', {}, b.kind === 'shed' && b.w > 25 ? 'Factory' : KIND[b.kind]), state), h('div', {}, `${has}${has ? ', in ' : 'In '}${this.area(b)}`), h('div', { class: 'label' }, 'How easy it is to drive to'), cells, why, h('div', { class: 'row' }, h('button', { class: 'no', click: () => a.look(null) }, 'Close'))];
+  }
+  private area(b: Building): string {
+    const v = VILLAGES.find((q) => Math.hypot(q.x - b.x, q.z - b.z) < q.r * 1.6);
+    return v ? v.name : Math.hypot(b.x - TOWN.x, b.z - TOWN.z) < TOWN.r * 1.3 ? this.app.name : 'the countryside';
+  }
   private place(b: Building | undefined): string {
     if (!b) return 'an old address';
-    const kind = { house: 'a house', shop: 'a shop', flats: 'flats', office: 'an office', tower: 'a tower', shed: 'a workshop' }[b.kind], v = VILLAGES.find((q) => Math.hypot(q.x - b.x, q.z - b.z) < q.r * 1.6);
-    return `${kind} in ${v ? v.name : Math.hypot(b.x - TOWN.x, b.z - TOWN.z) < TOWN.r * 1.3 ? this.app.name : 'the countryside'}`;
+    const kind = { house: 'a house', shop: 'a shop', flats: 'flats', office: 'an office', tower: 'a tower', shed: 'a workshop', barn: 'a farm' }[b.kind];
+    return `${kind} in ${this.area(b)}`;
   }
   private vehicleRows(v: Vehicle): HTMLElement[] {
-    const a = this.app, t = a.game.traffic, find = (id: number) => a.game.buildings.find((b) => b.id === id), now = h('span', { class: 'note' }), why = h('div', { class: 'note' });
+    const a = this.app, t = a.game.traffic, find = (id: number) => a.game.building(id), now = h('span', { class: 'note' }), why = h('div', { class: 'note' });
     this.live = () => {
       now.textContent = `${Math.round(v.v * 3.6)} km/h`;
       const e = v.path[0]!, n = v.path[1], c = n?.kind === 'turn' ? n.at : null, left = Math.max(1, Math.round((v.route.reduce((s, l) => s + t.linkTime(l), 0) - v.s / 10) / 60)), mins = Math.max(0, Math.round((t.time - v.born) / 60));
@@ -396,7 +459,7 @@ export class UI {
       t.hidden = !q?.front;
       if (q) { t.style.transform = `translate(${q.x}px,${q.y}px)`; if (t.textContent !== armName(i)) t.textContent = armName(i); }
     });
-    const b = a.watched && a.game.traffic.places.byBuilding.get(a.watched.to), p = b && rig.project({ x: b.building.x, y: b.building.y + b.building.h, z: b.building.z });
+    const b = a.looked !== null ? a.game.building(a.looked) : a.watched && a.game.building(a.watched.to), p = b && rig.project({ x: b.x, y: b.y + b.h, z: b.z });
     this.pin.hidden = !p?.front;
     if (p) this.pin.style.transform = `translate(${p.x}px,${p.y}px)`;
     if (performance.now() - this.tick > 250) {

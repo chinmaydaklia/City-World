@@ -15,9 +15,9 @@ export const VILLAGES = [
   { x: 1150, z: 1650, r: 280, name: 'Sagarpada' },
 ];
 
-export type BuildingKind = 'house' | 'shop' | 'flats' | 'office' | 'tower' | 'shed';
-/** Stage 1 buildings are scenery. They are generated from the seed and never saved. */
-export interface Building { id: number; kind: BuildingKind; x: number; z: number; y: number; rot: number; w: number; d: number; h: number; seed: number }
+export type BuildingKind = 'house' | 'shop' | 'flats' | 'office' | 'tower' | 'shed' | 'barn';
+/** The first town is generated from the seed and never saved. Buildings grown in zones are. */
+export interface Building { id: number; kind: BuildingKind; x: number; z: number; y: number; rot: number; w: number; d: number; h: number; seed: number; /** When work on it began and will end, in growth seconds. Left out once it is finished. */ from?: number; until?: number }
 
 export const urbanAt = (x: number, z: number): number => {
   let u = Math.max(0, 1 - Math.hypot(x - TOWN.x, (z - TOWN.z) * 1.25) / TOWN.r);
@@ -75,7 +75,7 @@ export function starterNetwork(t: Terrain): Network {
 
 const SIZE: Record<BuildingKind, [number, number, number, number]> = {
   // width min, width range, depth min, depth range
-  house: [8, 4, 8, 4], shop: [10, 8, 11, 5], flats: [16, 12, 13, 5], office: [22, 14, 18, 8], tower: [24, 8, 24, 8], shed: [22, 16, 16, 10],
+  house: [8, 4, 8, 4], shop: [10, 8, 11, 5], flats: [16, 12, 13, 5], office: [22, 14, 18, 8], tower: [24, 8, 24, 8], shed: [22, 16, 16, 10], barn: [10, 4, 14, 5],
 };
 const FLOOR = 3.2;
 

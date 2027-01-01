@@ -22,6 +22,18 @@ export class Space {
     if (l) l.push(e); else this.grid.set(k, [e]);
   }
 
+  /** Takes out an owner's reservation centred here. */
+  remove(owner: number, x: number, z: number): void {
+    const k = this.key(Math.floor(x / CELL), Math.floor(z / CELL)), l = this.grid.get(k);
+    if (l) this.grid.set(k, l.filter((e) => e.owner !== owner || e.x !== x || e.z !== z));
+  }
+  /** Owners of everything within a circle, at any height. */
+  all(x: number, z: number, r: number): Set<number> {
+    const out = new Set<number>();
+    this.hit(x, z, r, -Infinity, Infinity, undefined, (e) => { out.add(e.owner); return false; });
+    return out;
+  }
+
   /** The first reservation meeting a cylinder, or undefined when the space is free. */
   hit(x: number, z: number, r: number, y0: number, y1: number, ignore?: number, only?: (e: Reservation) => boolean): Reservation | undefined {
     const R = r + this.maxR;

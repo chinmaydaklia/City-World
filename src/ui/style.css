@@ -16,7 +16,7 @@ svg { display: block; }
 
 .dock { position: absolute; left: 0; right: 0; bottom: 0; display: flex; flex-direction: column; align-items: center; gap: 8px; padding: 0 calc(8px + var(--sr)) calc(8px + var(--sb)) calc(8px + var(--sl)); }
 .bar { display: flex; background: var(--panel); border-radius: 16px; padding: 4px; box-shadow: 0 6px 22px rgba(4, 20, 24, .35); }
-.bar button { width: 62px; height: 52px; border-radius: 12px; display: grid; place-items: center; align-content: center; gap: 2px; font-size: 12px; color: var(--dim); }
+.bar button { width: min(62px, calc((100vw - 36px) / 6)); height: 52px; border-radius: 12px; display: grid; place-items: center; align-content: center; gap: 2px; font-size: 12px; color: var(--dim); }
 .bar button[aria-pressed=true] { background: var(--accent); color: var(--on-accent); font-weight: 650; }
 .bar .gap { width: 1px; margin: 8px 4px; background: var(--line); }
 
@@ -27,6 +27,9 @@ svg { display: block; }
 .types::-webkit-scrollbar { display: none; }
 .types button { flex: 0 0 82px; height: 78px; border-radius: 12px; background: var(--raise); display: grid; justify-items: center; align-content: center; gap: 5px; font-size: 13px; border: 2px solid transparent; }
 .types button[aria-pressed=true] { border-color: var(--accent); }
+.types.zones button { height: 66px; flex-basis: 74px; }
+.wants > div { flex: 1; min-width: 0; } .wants span { font-size: 12px; color: var(--dim); }
+.want { height: 6px; border-radius: 3px; background: rgba(0, 0, 0, .35); overflow: hidden; margin-top: 3px; } .want i { display: block; height: 100%; border-radius: 3px; background: var(--accent); transition: width .4s; }
 .types .cut { height: 34px; display: grid; place-items: center; }
 .seg { display: flex; background: rgba(0, 0, 0, .26); border-radius: 12px; padding: 0; flex: 1; min-width: 0; }
 .seg button { flex: 1; min-height: 44px; font-size: 14px; border-radius: 10px; padding: 0 6px; color: var(--dim); white-space: nowrap; }
@@ -90,7 +93,7 @@ dialog input { width: 100%; font: inherit; font-size: 20px; padding: 10px 12px; 
 .help { display: grid; grid-template-columns: auto 1fr; gap: 6px 12px; font-size: 14px; }
 .help dt { font-weight: 650; } .help dd { margin: 0; color: var(--dim); }
 
-@media (max-width: 380px) { .bar button { width: 56px; } .stats b { font-size: 14.5px; } }
+@media (max-width: 380px) { .stats b { font-size: 14.5px; } }
 @media (orientation: landscape) and (max-height: 520px) {
   .dock { align-items: flex-start; }
   .panel { width: min(60vw, 480px); gap: 7px; padding: 8px; }

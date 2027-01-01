@@ -8,6 +8,7 @@ import { urbanAt, woodAt } from '../sim/town';
 import type { Terrain } from '../sim/terrain';
 import type { Box } from '../game';
 import { GLSL, HOLE, U, useShared } from './env';
+import { ZONE_GLSL } from './zones';
 
 /** Land along the river is never coarser than RIVER, so that the river does not break up from far away. */
 const ROOT = 24576, MIN = 192, CELLS = 28, RIVER = 1536;
@@ -92,7 +93,7 @@ function landMaterial(far: boolean): THREE.Material {
     useShared(s);
     s.vertexShader = s.vertexShader.replace('#include <common>', '#include <common>\nattribute vec3 aux; varying vec3 vAux; varying vec3 vW; varying vec3 vN2;')
       .replace('#include <begin_vertex>', '#include <begin_vertex>\nvAux=aux; vW=(modelMatrix*vec4(position,1.)).xyz; vN2=normal;');
-    s.fragmentShader = s.fragmentShader.replace('#include <common>', `#include <common>\nvarying vec3 vAux; varying vec3 vW; varying vec3 vN2;${GLSL}${HOLE}
+    s.fragmentShader = s.fragmentShader.replace('#include <common>', `#include <common>\nvarying vec3 vAux; varying vec3 vW; varying vec3 vN2;${GLSL}${HOLE}${ZONE_GLSL}
       vec3 crop(float h){ if(h<.22) return vec3(.17,.215,.075); if(h<.4) return vec3(.33,.285,.125); if(h<.6) return vec3(.12,.18,.06); if(h<.74) return vec3(.235,.18,.115); if(h<.88) return vec3(.155,.21,.075); return vec3(.27,.28,.115); }`)
       .replace('#include <color_fragment>', `
       cutHole(vW.xz);
@@ -110,6 +111,9 @@ function landMaterial(far: boolean): THREE.Material {
       c*=.8+.4*n3.r;
       // Farmland on open, level ground, in plots of uneven size.
       float farm=smoothstep(.45,.5,n1.g+.08*(n2.g-.5))*smoothstep(45.,24.,vW.y)*smoothstep(4.2,5.4,vW.y)*smoothstep(.05,.02,slope)*smoothstep(.16,.02,vAux.y)*smoothstep(.62,.5,vAux.z);
+      // Painted farmland is always fields; any other zone is cleared of them.
+      vec3 zn=zoneAt(vW.xz); float mine=zn.x>4.5&&zn.x<5.5?1.:0.;
+      farm=mine>.5?smoothstep(.5,.6,zn.y)*smoothstep(.3,.1,slope):zn.x>.5?0.:farm;
       if(farm>.01){
         vec4 wp=texture2D(uNoise,vW.xz/2600.); vec2 q=mat2(.94,-.34,.34,.94)*vW.xz+(wp.rg-.5)*150.+(n2.rg-.5)*5.;
         vec2 cs=vec2(260.,190.); vec2 id=floor(q/cs), f=q-id*cs; float k=1.;
@@ -123,7 +127,7 @@ function landMaterial(far: boolean): THREE.Material {
         c=mix(c,fc,farm);
       }
       // Woodland floor, which also stands in for distant trees.
-      c=mix(c,vec3(.055,.085,.03)*(.6+.8*n3.r),smoothstep(.49,.6,vAux.z)*.85*smoothstep(3.5,6.,vW.y)*(1.-smoothstep(.0,.06,vAux.y)));
+      c=mix(c,vec3(.055,.085,.03)*(.6+.8*n3.r),smoothstep(.49,.6,vAux.z)*.85*(1.-mine)*smoothstep(3.5,6.,vW.y)*(1.-smoothstep(.0,.06,vAux.y)));
       // Town ground: paved plots and worn grass.
       vec3 paved=mix(vec3(.25,.235,.205),vec3(.13,.16,.07),smoothstep(.4,.56,texture2D(uNoise,vW.xz/140.).g))*(.8+.4*n3.g);
       c=mix(c,paved,smoothstep(.02,.4,vAux.y)*.88*smoothstep(3.,4.5,vW.y));
@@ -134,6 +138,13 @@ function landMaterial(far: boolean): THREE.Material {
       float beach=1.-smoothstep(2.1,3.6,vW.y+n2.g*1.4);
       vec3 sand=mix(vec3(.56,.46,.31),vec3(.48,.385,.255),n3.g); sand=mix(sand,vec3(.27,.22,.155),1.-smoothstep(.1,.75,vW.y));
       c=mix(c,sand,beach*(1.-smoothstep(.25,.4,slope)));
+      // Zones on show: solid where a road can serve them, striped where none can, with a firm edge.
+      if(uZoneShow>.01&&zn.x>.5){
+        vec3 zc=zoneCol(zn.x); float wide=px*.14, stripe=smoothstep(.5-wide,.5+wide,abs(fract((vW.x+vW.z)/17.)-.5)*2.);
+        float in2=smoothstep(.45,.55,zn.z), edge=1.-smoothstep(.60,.60+.05+px*.06,zn.y);
+        float a=mix(.16+.3*stripe*(1.-smoothstep(4.,9.,px)),.55,in2); a=max(a,edge*.95);
+        c=mix(c,mix(zc,min(zc*1.5,vec3(1.)),edge),a*uZoneShow);
+      }
       diffuseColor.rgb=c;`);
   };
   return m;

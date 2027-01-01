@@ -93,15 +93,27 @@ export class Traffic {
   private readonly rand: () => number;
   private acc = 0; private top = 0;
 
-  constructor(net: Network, private buildings: readonly Building[], gone: ReadonlySet<number>, seed: number) {
+  constructor(private net: Network, private buildings: readonly Building[], gone: ReadonlySet<number>, seed: number) {
     this.rand = rng(seed * 7919 + 13);
     this.graph.update(net);
     this.places = new Places(net, this.graph, buildings, gone);
+    this.base = this.places.total;
+  }
+  /** Size of the city that the traffic levels are meant for. */
+  base: number;
+  /** Trips follow the size of the city: twice the buildings, twice the trips. */
+  get bustle(): number { return Math.min(4, Math.max(0.25, this.places.total / (this.base || 1))); }
+  /** Buildings have been finished or cleared. Vehicles whose destination is gone pick another. */
+  setBuildings(list: readonly Building[], gone: ReadonlySet<number>): void {
+    this.buildings = list;
+    this.places = new Places(this.net, this.graph, list, gone);
+    for (const v of [...this.vehicles]) if (!this.places.byBuilding.has(v.to)) this.redirect(v, true);
   }
 
   // ---- Changing the roads under the traffic ----
   setNetwork(net: Network, gone: ReadonlySet<number>): void {
     const before = this.graph.crosses;
+    this.net = net;
     this.graph.update(net);
     this.places = new Places(net, this.graph, this.buildings, gone);
     // Vehicles inside a junction that was rebuilt carry on if their own turn still exists.
@@ -220,6 +232,26 @@ export class Traffic {
       visit(l, l.g, false);
     }
     return null;
+  }
+  /** Visits every road that can be reached within `limit` seconds of present driving, nearest first. */
+  spread(from: Link, limit: number, visit: (l: Link, seconds: number) => void): void {
+    const st = ++this.stamp, heap: { f: number; l: Link }[] = [{ f: 0, l: from }];
+    from.mark = st; from.g = 0; from.done = false;
+    while (heap.length) {
+      const { l, f } = heap[0]!, e = heap.pop()!;
+      if (heap.length) { heap[0] = e; for (let i = 0; ;) { let k = i * 2 + 1; if (k >= heap.length) break; if (k + 1 < heap.length && heap[k + 1]!.f < heap[k]!.f) k++; if (heap[k]!.f >= heap[i]!.f) break; [heap[k], heap[i]] = [heap[i]!, heap[k]!]; i = k; } }
+      if (l.done || f > l.g) continue;
+      l.done = true;
+      // Half the road, as places lie all along it.
+      visit(l, f - (l === from ? 0 : this.linkTime(l) / 2));
+      for (const n of l.next) {
+        const g = f + n.cost + this.linkTime(n.link);
+        if (g > limit || (n.link.mark === st && n.link.g <= g)) continue;
+        n.link.mark = st; n.link.g = g; n.link.done = false;
+        let i = heap.push({ f: g, l: n.link }) - 1;
+        while (i) { const p = (i - 1) >> 1; if (heap[p]!.f <= heap[i]!.f) break; [heap[p], heap[i]] = [heap[i]!, heap[p]!]; i = p; }
+      }
+    }
   }
   private costOf(route: readonly Link[]): number {
     let t = 0;
@@ -504,7 +536,11 @@ export class Traffic {
   // ---- Trips ----
   private kindFor(p: Place): VehicleKind {
     let u = this.rand() * 100;
-    if (p.building.kind === 'house' && this.rand() < 0.03) return 'tractor';
+    const at = p.building.kind;
+    if (at === 'house' && this.rand() < 0.03) return 'tractor';
+    if (at === 'barn' && u < 70) return 'tractor';
+    if (at === 'shed' && u < 50) return u < 32 ? 'truck' : 'van';
+    if (at === 'shop' && u > 88) return 'van';
     for (const k of KINDS) { u -= VEHICLES[k].share; if (u < 0) return k; }
     return 'car';
   }
@@ -512,10 +548,12 @@ export class Traffic {
     const k = VEHICLES[kind], look = this.rand();
     return { id: this.nextId++, kind, len: k.len, wid: k.wid, top: k.top * (0.92 + look * 0.16), acc: k.acc, look, s: 0, v: 0, a: 0, odo: 0, odo0: 0, path: [], trail: [], route: [], claims: [], slid: 99, slideLen: 0, slideFrom: 0, shadow: null, exit: 0, from, to, born: this.time, still: 0, wait: 0, blocked: false, tick: this.ticks, gone: false, tried: 0 };
   }
-  private destination(from: { x: number; z: number }): Place | undefined {
-    for (let i = 0; i < 8; i++) {
+  /** Mostly between homes and other places, and rather near than far. */
+  private destination(from: { x: number; z: number }, home?: boolean): Place | undefined {
+    for (let i = 0; i < 10; i++) {
       const p = this.places.pick(this.rand());
       if (!p) return undefined;
+      if (p.home === home && this.rand() < 0.6) continue;
       const d = Math.hypot(p.building.x - from.x, p.building.z - from.z);
       if (d > 220 && this.rand() < Math.exp(-d / 2600)) return p;
     }
@@ -523,7 +561,7 @@ export class Traffic {
   }
   /** Starts one trip if there is a gap to pull out into. */
   spawn(): boolean {
-    const from = this.places.pick(this.rand()), to = from && this.destination(from.building);
+    const from = this.places.pick(this.rand()), to = from && this.destination(from.building, from.home);
     if (!from || !to) return false;
     const lane = from.link.lanes[0]!, v = this.make(this.kindFor(from), from.building.id, to.building.id), s = from.s;
     if (s - v.len < 1 || (lane.coming.length && s < 60) || lane.ghosts.length) return false;
@@ -570,7 +608,7 @@ export class Traffic {
     this.ticks++;
     this.time += STEP;
     this.lights();
-    this.owed = Math.min(8, this.owed + (this.rate / 60) * STEP);
+    this.owed = Math.min(8, this.owed + (this.rate / 60) * this.bustle * STEP);
     if (this.owed >= 1) { this.owed--; for (let i = 0; i < 4 && this.vehicles.length < MAX_VEHICLES && !this.spawn(); i++); }
     const run = (l: Vehicle[]) => { for (let i = 0; i < l.length;) { const v = l[i]!; if (v.tick !== this.ticks) this.drive(v, i); if (l[i] === v) i++; } };
     for (const c of this.graph.crosses.values()) for (const t of c.turns) if (t.vehs.length) run(t.vehs);

@@ -70,7 +70,7 @@ export class Rig {
     this.cam.updateProjectionMatrix(); this.cam.updateMatrixWorld();
     return Math.abs(before - (c.x + c.z * 3 + c.dist * 7 + c.yaw * 1e3 + c.pitch * 1e3)) > 0.01;
   }
-  private ray(sx: number, sy: number): THREE.Ray {
+  ray(sx: number, sy: number): THREE.Ray {
     const p = new THREE.Vector3((sx / this.w) * 2 - 1, 1 - (sy / this.h) * 2, 0.5).unproject(this.cam);
     return new THREE.Ray(this.cam.position.clone(), p.sub(this.cam.position).normalize());
   }

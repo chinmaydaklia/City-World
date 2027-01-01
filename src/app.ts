@@ -2,10 +2,13 @@ import { Game } from './game';
 import { View, type Quality } from './render/view';
 import { makeSave, parseSave, SaveError } from './save/format';
 import { readSave, writeSave } from './save/store';
-import { reverse, roadOf, type Segment } from './sim/network';
+import { nearestOnPath, pathOf, reverse, roadOf, type Segment } from './sim/network';
 import { kindAt } from './sim/profile';
 import { halfWidth, type BridgeStyle, type RoadTypeId } from './sim/roadTypes';
-import { displaced } from './sim/town';
+import { displaced, type Building } from './sim/town';
+import { paint, REACH, type Dab, type ZoneId, type Zones } from './sim/zones';
+import { peakOf } from './sim/meet';
+import type { GrowthSave } from './sim/growth';
 import { DrawTool, type HandleId } from './tools/draw';
 import { attachGestures, type Pointer } from './tools/gestures';
 import { UI } from './ui/ui';
@@ -15,7 +18,9 @@ import { retype, type Plan } from './sim/plan';
 import { junctionOf, type Control, type Junction } from './sim/junction';
 import { LEVELS, STEP, type Level, type Pose3, type Vehicle } from './sim/traffic';
 
-export type Mode = 'look' | 'road' | 'kill';
+export type Mode = 'look' | 'road' | 'zone' | 'kill';
+/** Brush sizes, as metres from the middle to the edge. */
+export const BRUSHES = { small: 20, medium: 45, large: 95 } as const;
 const TIMES = ['day', 'evening', 'night'] as const;
 const DEFAULT_SEED = 7, DEFAULT_NAME = 'Suryapuram';
 
@@ -31,6 +36,12 @@ export class App {
   /** The junction whose control is being edited. */
   junction: number | null = null;
   watched: Vehicle | null = null;
+  /** The building whose details are shown. */
+  looked: number | null = null;
+  /** What the brush paints; null clears. */
+  zone: ZoneId | null = 'homes';
+  brush: keyof typeof BRUSHES = 'medium';
+  private stroke: { zones: Zones; dabs: Dab[] } | null = null;
   following = false;
   speed: 0 | 1 | 2 | 4 = 1;
   level: Level = 'normal';
@@ -48,8 +59,8 @@ export class App {
   private saveTimer = 0;
   private canSave = true;
 
-  constructor(canvas: HTMLCanvasElement, start: { seed: number; name: string; net?: Game['net']; level?: Level } | null) {
-    this.game = new Game(start?.seed ?? DEFAULT_SEED, start?.net);
+  constructor(canvas: HTMLCanvasElement, start: { seed: number; name: string; net?: Game['net']; level?: Level; zones?: Zones | null; growth?: GrowthSave | null } | null) {
+    this.game = new Game(start?.seed ?? DEFAULT_SEED, start?.net, start?.zones, start?.growth);
     if (start) { this.name = start.name; this.level = start.level ?? 'normal'; }
     this.view = new View(canvas, this.game);
     this.view.rig.instant = matchMedia('(prefers-reduced-motion: reduce)').matches;
@@ -65,8 +76,14 @@ export class App {
   private wire(): void {
     const g = this.game;
     g.traffic.rate = LEVELS[this.level];
-    g.onChange(() => { if (this.game !== g) return; if (this.junction !== null && !this.arms(this.junction)) this.junction = null; this.select(this.selected.map((s) => g.net.segs.get(s.id)).filter((s): s is Segment => !!s)); this.queueSave(); });
+    g.onChange((_, what) => {
+      if (this.game !== g) return;
+      // A growing city is saved now and then, rather than at every new house.
+      if (what === 'buildings') { if (this.looked !== null && !g.building(this.looked)) { this.ui.toast('This building made way for a bigger one.'); this.look(null); } this.grown ||= performance.now(); if (performance.now() - this.grown > 20000) this.queueSave(); return; }
+      if (this.junction !== null && !this.arms(this.junction)) this.junction = null; this.select(this.selected.map((s) => g.net.segs.get(s.id)).filter((s): s is Segment => !!s)); this.queueSave();
+    });
   }
+  private grown = 0;
 
   // ---- Actions ----
   private atEdge = false;
@@ -75,7 +92,9 @@ export class App {
     this.draw.cancel();
     this.mode = m;
     this.view.preview.border.visible = m === 'road';
-    this.view.showTunnels = m !== 'look';
+    this.view.showTunnels = m !== 'look' && m !== 'zone';
+    this.view.showZones = m === 'zone';
+    this.dropStroke();
     this.junction = null; this.watch(null);
     this.select([]);
   }
@@ -127,7 +146,7 @@ export class App {
     return n;
   }
   build(): void { if (this.draw.build()) { navigator.vibrate?.(12); this.ui.refresh(); } }
-  select(s: Segment[]): void { this.selected = s; if (s.length) { this.junction = null; this.watch(null); } this.view.preview.picked(s, this.mode === 'kill'); this.ui.refresh(); }
+  select(s: Segment[]): void { this.selected = s; this.looked = null; if (s.length) { this.junction = null; this.watch(null); } this.view.preview.picked(s, this.mode === 'kill'); this.ui.refresh(); }
   // ---- Traffic ----
   setSpeed(s: App['speed']): void { this.speed = s; this.view.running = s; this.ui.refresh(); }
   setLevel(l: Level): void { this.level = l; this.game.traffic.rate = LEVELS[l]; this.ui.refresh(); this.queueSave(); }
@@ -136,7 +155,47 @@ export class App {
   arms(node: number): Junction | null { const n = this.game.net.nodes.get(node), j = n && junctionOf(this.game.net, n); return j && j.arms.length > 2 ? j : null; }
   open(node: number | null): void { this.watch(null); this.select([]); this.junction = node; this.ui.refresh(); }
   control(c: Control): void { if (this.junction !== null) this.game.setControl(this.junction, c); this.ui.refresh(); }
-  watch(v: Vehicle | null): void { this.watched = this.view.watched = v; this.following = false; this.ui.refresh(); }
+  watch(v: Vehicle | null): void { this.looked = null; this.watched = this.view.watched = v; this.following = false; this.ui.refresh(); }
+  look(id: number | null): void { this.open(null); this.looked = id; this.ui.refresh(); }
+  /** The nearest building under a screen point. */
+  private buildingAt(p: Pointer): Building | null {
+    const r = this.view.rig.ray(p.x, p.y), g = this.view.rig.ground(p.x, p.y), o = r.origin, d = r.direction;
+    let best = g ? Math.hypot(g.x - o.x, g.y - o.y, g.z - o.z) + 1 : 1e5, out: Building | null = null;
+    for (const b of this.game.buildings) {
+      if (this.game.gone.has(b.id)) continue;
+      const c = Math.cos(b.rot), s = Math.sin(b.rot), x = o.x - b.x, z = o.z - b.z;
+      let t0 = 0, t1 = best;
+      for (const [a, v, lo, hi] of [[x * c - z * s, d.x * c - d.z * s, -b.w / 2, b.w / 2], [o.y, d.y, b.y - 1, peakOf(b) - (b.kind === 'tower' ? 20 : 2)], [x * s + z * c, d.x * s + d.z * c, -b.d / 2, b.d / 2]] as const) {
+        if (Math.abs(v) < 1e-6) { if (a < lo || a > hi) t1 = -1; continue; }
+        const u = (lo - a) / v, w = (hi - a) / v;
+        t0 = Math.max(t0, Math.min(u, w)); t1 = Math.min(t1, Math.max(u, w));
+      }
+      if (t0 < t1) { best = t0; out = b; }
+    }
+    return out;
+  }
+  // ---- Zones ----
+  setZone(z: ZoneId | null): void { this.zone = z; this.ui.refresh(); }
+  setBrush(b: App['brush']): void { this.brush = b; this.ui.refresh(); }
+  private dab(p: Pointer): void {
+    const q = this.view.rig.ground(p.x, p.y), r = BRUSHES[this.brush];
+    if (!q) return;
+    const s = (this.stroke ??= { zones: this.game.zones, dabs: [] }), last = s.dabs.at(-1), far = last ? Math.hypot(q.x - last.x, q.z - last.z) : 0, n = Math.max(1, Math.ceil(far / (r * 0.4)));
+    if (last && far < 3) return;
+    const fresh: Dab[] = Array.from({ length: n }, (_, i) => { const f = (i + 1) / n; return last ? { x: last.x + (q.x - last.x) * f, z: last.z + (q.z - last.z) * f, r } : { x: q.x, z: q.z, r }; });
+    s.dabs.push(...fresh);
+    const next = paint(s.zones, fresh, this.zone, this.game.terrain);
+    if (next !== s.zones) { s.zones = next; this.view.draftZones(next); }
+  }
+  private dropStroke(): void { if (this.stroke) { this.stroke = null; this.view.draftZones(this.game.zones); } }
+  private endStroke(): void {
+    const s = this.stroke;
+    this.stroke = null;
+    if (!s) return;
+    this.game.setZones(s.zones);
+    if (this.zone && !s.dabs.some((d) => [...this.game.net.segs.values()].some((g) => { const p = pathOf(g), k = d.r + REACH; return d.x > p.minX - k && d.x < p.maxX + k && d.z > p.minZ - k && d.z < p.maxZ + k && nearestOnPath(p, d).d < k; }))) this.ui.toast('No road reaches this land yet. It stays striped, and empty, until one does.', 5000);
+    this.ui.refresh();
+  }
   follow(on: boolean): void { this.following = on; if (on && this.view.rig.goal.dist > 260) this.view.rig.goal.dist = 160; if (on) this.view.rig.goal.pitch = Math.max(1, this.view.rig.goal.pitch); this.lastGoal = { ...this.view.rig.goal }; this.ui.refresh(); }
   /** Shows where the last trip was given up. */
   showFailure(): void {
@@ -170,7 +229,7 @@ export class App {
     this.behind += Math.min(dt, 0.1) * this.speed;
     const t0 = performance.now();
     // A slow phone runs the city a little slower rather than freezing the picture.
-    while (this.behind >= STEP) { t.step(); this.behind -= STEP; if (performance.now() - t0 > 12) this.behind = Math.min(this.behind, STEP * 0.99); }
+    while (this.behind >= STEP) { this.game.step(); this.behind -= STEP; if (performance.now() - t0 > 12) this.behind = Math.min(this.behind, STEP * 0.99); }
     this.view.part = this.behind / STEP;
     if (this.watched?.gone) { if (this.following || this.watched) this.ui.toast(this.watched.exit > 0 ? 'Arrived' : 'That trip has ended'); this.watch(null); }
     if (this.watched && this.following) {
@@ -228,6 +287,7 @@ export class App {
     attachGestures(canvas, rig, {
       down: (p) => {
         from = p;
+        if (this.mode === 'zone') return true;
         if (this.mode !== 'road') return false;
         if (this.shelf) { const q = this.piece && rig.ground(p.x, p.y); if (!q) return false; at = q; this.held = 'piece'; return true; }
         if (d.hasRoad) { this.held = grab(p); return this.held !== null; }
@@ -235,16 +295,18 @@ export class App {
         return true;
       },
       move: (p) => {
+        if (this.mode === 'zone') { if (!this.stroke) this.dab(from!); this.dab(p); return; }
         if (this.held === 'piece') { const q = rig.ground(p.x, p.y); if (q) { this.movePiece(q.x - at.x, q.z - at.z); at = q; } return; }
         if (this.held === 'new') { if (!d.active) d.begin(from!.x, from!.y, reach(p)); d.extend(p.x, p.y, reach(p)); }
         else if (this.held) d.drag(this.held, p.x, p.y, reach(p));
         this.lens = p.touch ? p : null;
       },
-      up: () => { if (this.held === 'piece') { this.held = null; this.placePiece(); return; } this.held = null; this.lens = null; d.release(); this.reveal(); },
-      abort: () => { if (this.held === 'piece') { this.held = null; this.placePiece(); return; } const fresh = this.held === 'new'; this.held = null; this.lens = null; if (fresh) d.cancel(); else d.release(); },
+      up: () => { if (this.mode === 'zone') { this.endStroke(); return; } if (this.held === 'piece') { this.held = null; this.placePiece(); return; } this.held = null; this.lens = null; d.release(); this.reveal(); },
+      abort: () => { if (this.mode === 'zone') { this.dropStroke(); return; } if (this.held === 'piece') { this.held = null; this.placePiece(); return; } const fresh = this.held === 'new'; this.held = null; this.lens = null; if (fresh) d.cancel(); else d.release(); },
       tap: (p) => {
         const h = this.held;
         this.held = null;
+        if (this.mode === 'zone') { this.dab(p); this.endStroke(); return; }
         if (this.mode === 'road') {
           if (this.shelf) { if (this.piece && this.hand) { const q = rig.ground(p.x, p.y); if (q) this.movePiece(q.x - this.hand.x, q.z - this.hand.z); } return; }
           if (h === 'new') { if (d.active) { d.extend(p.x, p.y, reach(p)); d.release(); this.reveal(); } else d.begin(p.x, p.y, reach(p)); } else if (h && h !== 'piece') { d.sel = h; this.ui.refresh(); }
@@ -255,12 +317,14 @@ export class App {
           if (v) { this.open(null); this.watch(v); return; }
           if (n !== null) { this.open(n); return; }
         }
-        const hit = d.pick(p.x, p.y, p.touch ? 18 : 8);
+        const b = this.mode === 'look' ? this.buildingAt(p) : null, hit = d.pick(p.x, p.y, b ? 2 : p.touch ? 18 : 8);
+        // A building hides the road behind it, but not one that passes over or in front.
+        if (b && (!hit || kindAt(this.game.structures.get(hit.seg.id)!, hit.s) !== 'bridge')) { this.look(b.id); return; }
         if (!hit) { this.open(null); return; }
         if (this.mode === 'look') this.select([hit.seg]);
         else this.select(this.selected.includes(hit.seg) ? this.selected.filter((s) => s !== hit.seg) : [...this.selected, hit.seg]);
       },
-      hover: (p) => { canvas.style.cursor = this.mode === 'road' ? (d.hasRoad ? (grab(p) ? 'grab' : 'default') : 'crosshair') : 'default'; },
+      hover: (p) => { canvas.style.cursor = this.mode === 'zone' ? 'crosshair' : this.mode === 'road' ? (d.hasRoad ? (grab(p) ? 'grab' : 'default') : 'crosshair') : 'default'; },
       tiltWithTwo: () => this.mode === 'look',
     });
   }
@@ -285,10 +349,11 @@ export class App {
   }
 
   // ---- Saving ----
-  private snapshot() { return makeSave(this.game.net, this.game.seed, this.name, this.level); }
+  private snapshot() { return makeSave(this.game.net, this.game.seed, this.name, this.level, this.game.zones, this.game.growth.save()); }
   private queueSave(): void { clearTimeout(this.saveTimer); this.saveTimer = window.setTimeout(() => void this.saveNow(), 500); }
   async saveNow(): Promise<void> {
     clearTimeout(this.saveTimer);
+    this.grown = 0;
     try { await writeSave(this.snapshot()); this.canSave = true; } catch {
       if (this.canSave) this.ui.toast('This browser is not keeping saves here. Use Menu, then Save a copy to a file.', 7000);
       this.canSave = false;
@@ -307,7 +372,7 @@ export class App {
       const r = parseSave(JSON.parse(await f.text()));
       this.name = r.city.name || DEFAULT_NAME;
       this.level = r.city.traffic.level;
-      this.load(new Game(r.city.seed, r.network));
+      this.load(new Game(r.city.seed, r.network, r.zones, r.city.growth));
       this.ui.toast('City opened');
     } catch (e) { this.ui.toast(e instanceof SaveError ? e.message : 'This file could not be read. Your city is unchanged.', 6000); }
   }
@@ -340,7 +405,7 @@ export async function startApp(canvas: HTMLCanvasElement): Promise<App> {
   let start: ConstructorParameters<typeof App>[1] = null, note = '';
   try {
     const r = await readSave();
-    if (r) start = { seed: r.city.seed, name: r.city.name, net: r.network, level: r.city.traffic.level };
+    if (r) start = { seed: r.city.seed, name: r.city.name, net: r.network, level: r.city.traffic.level, zones: r.zones, growth: r.city.growth };
   } catch (e) { if (e instanceof SaveError) note = `${e.message} It has been set aside and a new city started.`; }
   const app = new App(canvas, start);
   try { const q = localStorage.getItem('quality'); if (q === 'low' || q === 'medium' || q === 'high') app.view.setQuality(q); } catch { /* storage may be off */ }

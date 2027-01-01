@@ -140,4 +140,29 @@ export async function trafficSteps({ page, drag, ev, tap, look, step, shot, net,
     await page.waitForTimeout(300); await shot('13-traffic');
     await tap('Traffic view');
   });
+  await step('zones are painted by touch, buildings rise, and one tells what it lacks', async () => {
+    await tap('Explore');
+    await look({ x: 740, z: 900, dist: 620, yaw: 0, pitch: 1.1 });
+    await tap('Zones');
+    await page.getByRole('button', { name: /^Shops\./ }).tap();
+    await tap('Large');
+    const on = (x, z) => ev(([x, z]) => app.view.rig.project({ x, y: Math.max(0, app.game.terrain.heightAt(x, z)), z }), [x, z]);
+    const zones = () => ev(() => app.game.zones.blocks.size), before = await zones();
+    await drag(await on(730, 760), await on(745, 900));
+    assert.ok((await zones()) > before);
+    await ev(() => app.view.settle()); await shot('20-zones');
+    await tap('Undo'); assert.equal(await zones(), before);
+    await tap('Redo'); assert.ok((await zones()) > before);
+    await ev(() => { for (let i = 0; i < 900; i++) app.game.step(); });
+    const b = await ev(() => { const b = app.game.buildings.filter((q) => q.id >= 1e5 && q.until === undefined && Math.hypot(q.x - 740, q.z - 840) < 200).sort((a, c) => c.h - a.h)[0]; return b && { id: b.id, x: b.x, y: b.y + b.h / 2, z: b.z }; });
+    assert.ok(b, 'nothing was built');
+    await tap('Explore');
+    await look({ x: b.x, z: b.z + 15, dist: 170, yaw: 0.4, pitch: 0.9 }); await shot('21-grown');
+    const q = await ev((b) => { const t = app.game.traffic; for (const v of [...t.vehicles]) { const p = t.pose(v, {}); if (Math.hypot(p.x - b.x, p.z - b.z) < 60) { t.unhook(v); t.forget(v); } } return app.view.rig.project(b); }, b);
+    await page.touchscreen.tap(q.x, q.y);
+    await page.getByText('How easy it is to drive to').waitFor();
+    assert.equal(await ev(() => app.looked), b.id);
+    await shot('22-building');
+    await tap('Close');
+  });
 }

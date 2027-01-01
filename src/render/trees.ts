@@ -4,6 +4,7 @@ import { pathAt, pathOf } from '../sim/network';
 import { kindAt } from '../sim/profile';
 import { noise, rng } from '../sim/terrain';
 import { urbanAt, woodAt } from '../sim/town';
+import { zoneAt } from '../sim/zones';
 import { Space } from '../sim/space';
 import type { Box, Game } from '../game';
 import { GLSL, useShared } from './env';
@@ -44,7 +45,7 @@ export class Trees {
   private readonly nearGeo = treeGeometry(true);
   private readonly farGeo = treeGeometry(false);
   private readonly mat: THREE.Material;
-  private readonly built = new Space();
+  private built = new Space();
   private frame = 0;
   busy = true;
   constructor(private readonly game: Game) {
@@ -59,14 +60,17 @@ export class Trees {
         if(vS<0.) diffuseColor.rgb=vec3(.16,.115,.075); else { float n=texture2D(uNoise,vP.xy*.13+vP.z*.11).b*.6+texture2D(uNoise,vP.zy*.31).a*.4; diffuseColor.rgb*=vS*(.55+.9*n); }`);
     };
     this.mat = m;
-    for (const b of game.buildings) this.built.add({ owner: b.id, x: b.x, z: b.z, r: Math.hypot(b.w, b.d) / 2, y0: 0, y1: 1 });
+    this.settle();
   }
-  sync(dirty: Box[]): void {
+  private settle(): void { this.built = new Space(); for (const b of this.game.buildings) this.built.add({ owner: b.id, x: b.x, z: b.z, r: Math.hypot(b.w, b.d) / 2, y0: 0, y1: 1 }); }
+  /** `grown` when buildings have come or gone. */
+  sync(dirty: Box[], grown = false): void {
+    if (grown) this.settle();
     for (const t of this.tiles.values()) if (dirty.some((b) => b.x0 < t.x + TILE && b.x1 > t.x && b.z0 < t.z + TILE && b.z1 > t.z)) t.dirty = true;
     this.busy = true;
   }
   private plant(tx: number, tz: number, old?: Tile): Tile {
-    const { terrain, space, standing, net, structures, seed } = this.game, r = rng(((tx * 73856093) ^ (tz * 19349663) ^ seed) >>> 0);
+    const { terrain, space, standing, net, structures, seed, zones } = this.game, r = rng(((tx * 73856093) ^ (tz * 19349663) ^ seed) >>> 0);
     const spots: [number, number, number, number, number][] = [];
     for (let i = 0; i < 400; i++) {
       const x = tx + r() * TILE, z = tz + r() * TILE, a = r(), size = 0.85 + r() * 0.75, tint = r();
@@ -74,7 +78,7 @@ export class Trees {
       const y = terrain.heightAt(x, z);
       const density = u > 0.02 ? 0.42 * (1 - u * 0.5) : wood > 0.56 ? 0.95 : wood > 0.5 ? 0.3 : y > 24 ? 0.24 : 0.045;
       if (a > density || y < 3.8 || y > 210) continue;
-      if (Math.abs(terrain.heightAt(x + 4, z) - y) > 2.6) continue;
+      if (Math.abs(terrain.heightAt(x + 4, z) - y) > 2.6 || (a > 0.02 && zoneAt(zones, x, z) === 'farm')) continue;
       if (space.hit(x, z, 2.6, y - 1, y + 7) || this.built.hit(x, z, 1.4, 0, 1)) continue;
       spots.push([x, y - 0.2, z, size, tint]);
     }

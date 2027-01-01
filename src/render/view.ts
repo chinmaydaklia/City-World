@@ -1,5 +1,5 @@
 import * as THREE from 'three';
-import type { Box, Game } from '../game';
+import type { Box, Game, What } from '../game';
 import { Buildings } from './buildings';
 import { Rig, type Pose } from './camera';
 import { Flow } from './flow';
@@ -12,6 +12,9 @@ import { Land } from './land';
 import { Preview } from './preview';
 import { Roads } from './roads';
 import { Trees } from './trees';
+import { U } from './env';
+import { ZoneMap } from './zones';
+import type { Zones } from '../sim/zones';
 
 export type Quality = 'low' | 'medium' | 'high';
 const SET: Record<Quality, { ratio: number; shadow: number; detail: number; trees: number; near: number; fine: number; cars: number }> = {
@@ -28,6 +31,10 @@ export class View {
   readonly rig: Rig;
   private land!: Land; private roads!: Roads; private buildings!: Buildings; private trees!: Trees;
   preview!: Preview;
+  private zones!: ZoneMap;
+  /** Whether painted zones are shown on the ground. */
+  showZones = false;
+  private standing = 0; private clock = 0;
   quality: Quality = 'medium';
   /** Lowered automatically when frames take too long. */
   private scale = 1;
@@ -61,6 +68,7 @@ export class View {
   }
   load(game: Game): void {
     this.game = game;
+    this.zones?.dispose(); this.zones = new ZoneMap(game);
     if (this.city) { this.scene.remove(this.city); this.city.traverse((o) => { if (o instanceof THREE.Mesh) o.geometry.dispose(); }); }
     this.city = new THREE.Group();
     this.land = new Land(game.terrain, game); this.roads = new Roads(game); this.buildings = new Buildings(game); this.trees = new Trees(game); this.preview = new Preview(game.terrain);
@@ -68,10 +76,14 @@ export class View {
     this.scene.add(this.city);
     this.holes.set(this.roads.holes);
     this.rig.setTerrain(game.terrain);
-    game.onChange((d) => { if (this.game === game) this.sync(d); });
+    game.onChange((d, what) => { if (this.game === game) this.sync(d, what); });
     this.lastShadow = '';
   }
-  private sync(dirty: Box[]): void {
+  /** Shows zones as they are being painted, before they count. */
+  draftZones(z: Zones): void { this.zones.show(z); }
+  private sync(dirty: Box[], what: What): void {
+    if (what === 'zones') { this.zones.show(this.game.zones); this.trees.sync(dirty); return; }
+    if (what === 'buildings') { this.buildings.grow(this.rig.cam.position, SET[this.quality].fine); if (dirty.length) this.trees.sync(dirty, true); return; }
     this.land.setRoads(this.game, dirty); this.roads.sync(); this.holes.refresh(); this.buildings.sync(); this.trees.sync(dirty);
     this.lastShadow = '';
   }
@@ -126,7 +138,12 @@ export class View {
     this.land.update(eye, s.detail, budget);
     this.trees.group.visible = this.rig.dist < 2600;
     if (this.trees.group.visible) this.trees.update(eye, this.rig.target, Math.min(s.trees * 1.8, s.trees + this.rig.dist * 0.4), s.near, budget);
-    this.buildings.update(eye, s.fine * this.scale, draw ? budget * 0.6 : 50);
+    this.clock += Math.min(dt, 0.1) * this.running;
+    this.buildings.update(eye, s.fine * this.scale, draw ? budget * 0.6 : 50, this.game.now + this.part / 10, this.clock);
+    if (this.buildings.version !== this.standing || (this.buildings.rising && this.running && this.frames % 50 === 0)) { this.standing = this.buildings.version; this.lastShadow = ''; }
+    if (this.showZones) this.zones.reach();
+    const show = this.showZones ? 1 : 0;
+    U.uZoneShow.value += (show - U.uZoneShow.value) * Math.min(1, dt * 9);
     this.roads.update(this.rig.dist);
     this.roads.ghosts.visible = this.showTunnels;
     if (!draw) return;

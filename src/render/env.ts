@@ -12,6 +12,9 @@ export const U = {
   uHole: { value: null as THREE.Texture | null },
   uHoleArea: { value: new THREE.Vector3(0, 0, 0) },
   uNoise: { value: null as THREE.Texture | null },
+  /** Painted zones, and how strongly they show. */
+  uZone: { value: null as THREE.Texture | null },
+  uZoneShow: { value: 0 },
 };
 
 interface Look { sun: [number, number, number]; sunCol: number; sunI: number; top: number; low: number; hemiTop: number; hemiLow: number; hemiI: number; night: number; exposure: number }

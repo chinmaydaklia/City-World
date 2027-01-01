@@ -223,13 +223,30 @@ function shed(s: Site): void {
   if (f) for (let i = 0; i < 2; i++) f.box((i - 0.5) * w * 0.4, d / 2 + 0.04, g, g + 4, 4.2, 0.14, 0x5f7684, F.metal);
 }
 
+function barn(s: Site): void {
+  const { m, f, r, w, d, g, top, pick } = s, wall = pick([0x9a4b35, 0xb0886a, 0xa39a84, 0x8f5a3c]), roof = pick([0x6f6a62, 0x8a5a44, 0x7f8c90]), trim = 0xe2dac8;
+  m.prism(rect(w, d), -1, top, wall, F.metal, roof, g);
+  // Ridge runs back from the road, with a steeper lower slope.
+  const a = w / 2 + 0.6, e = d / 2 + 0.6, k = w * 0.3, h1 = w * 0.22, h2 = w * 0.34;
+  for (const s1 of [-1, 1]) { m.sheet([[s1 * a, top - 0.2, e], [s1 * k, top + h1, e], [s1 * k, top + h1, -e], [s1 * a, top - 0.2, -e]], roof, F.metal); m.sheet([[s1 * k, top + h1, e], [0, top + h2, e], [0, top + h2, -e], [s1 * k, top + h1, -e]], roof, F.metal); }
+  for (const z of [1, -1]) { const p: [number, number, number][] = [[-w / 2, top, (z * d) / 2], [w / 2, top, (z * d) / 2], [k, top + h1, (z * d) / 2], [0, top + h2, (z * d) / 2], [-k, top + h1, (z * d) / 2]]; m.sheet(z > 0 ? p : p.reverse(), wall, F.metal, false); }
+  // Grain stores beside it.
+  const n = 1 + Math.floor(r() * 2);
+  for (let i = 0; i < n; i++) { const z = -d * 0.28 + i * 5.2, x = w / 2 + 3, y = top + 2 + r() * 3; m.drum(x, z, -1, y, 2.2, 0xb4babb); m.drum(x, z, y, y + 1.5, 2.3, 0x9aa2a4, 0.4); }
+  if (!f) return;
+  const z = d / 2 + 0.05;
+  f.box(0, z, g - 0.2, g + 3.6, w * 0.42, 0.14, 0x6a3526, F.metal); for (const x of [-1, 1]) f.box(x * w * 0.22, z + 0.04, g - 0.2, g + 3.8, 0.22, 0.16, trim); f.box(0, z + 0.04, g + 3.6, g + 3.85, w * 0.46, 0.16, trim);
+  f.box(0, z, top + h1 * 0.3, top + h1 * 0.3 + 1.3, 1.3, 0.14, 0x3b2a20);
+  for (let i = 0; i < 5; i++) { const x = -w / 2 - 1.7 - (i % 2) * 1.3, q = -d * 0.3 + Math.floor(i / 2) * 1.9; f.drum(x, q, g - 0.3, g + 1.1, 0.7, 0xc9a853); }
+}
+
 /** Paved plot, garden and compound wall, so that a building belongs to its ground. */
 function plot(s: Site, kind: Building['kind'], gap: Opening | null): void {
   const { m, f, r, w, d, g } = s, big = kind === 'tower' ? 1.22 : 1, home = kind === 'house', W = w * big + (home ? 4.4 : kind === 'tower' ? 1 : 2.6), D = d * big + (home ? 6.2 : kind === 'tower' ? 1.4 : 3.4);
   const pad = rect(W, D, 0, 0.1);
   if (gap && gap.y0 === null) { for (const q of aroundRoad(gap, W, D)) m.prism(poly(q), -1.5, g - 0.02, 0x9f978a, F.plain, PAVE); return; }
-  m.prism(pad, -1.5, g - 0.02, 0x9f978a, F.plain, kind === 'house' ? LAWN : PAVE);
-  if (!f) return;
+  m.prism(pad, -1.5, g - 0.02, 0x9f978a, F.plain, kind === 'house' ? LAWN : kind === 'barn' ? 0x94805c : PAVE);
+  if (!f || kind === 'barn') return;
   if (kind === 'house') {
     const wall = r() < 0.5 ? 0xd6cbb4 : 0xb98f74, y0 = g - 0.5, y1 = g + 0.95, z = D / 2 + 0.05;
     f.box(-W / 2 + 0.1, 0.1, y0, y1, 0.2, D, wall); f.box(W / 2 - 0.1, 0.1, y0, y1, 0.2, D, wall); f.box(0, -D / 2 + 0.2, y0, y1, W, 0.2, wall);
@@ -248,7 +265,7 @@ export function design(b: Building, t: Terrain, m: Mesh, f: Mesh | null, shape: 
     s.g = s.b = up; s.up = true;
   }
   if (rest) for (const x of [m, f]) if (x) x.lid = top;
-  ({ tower, office, flats, shop, house, shed })[b.kind](s);
+  ({ tower, office, flats, shop, house, shed, barn })[b.kind](s);
   for (const x of [m, f]) if (x) x.lid = Infinity;
   if (rest) supports(m, f, rest, b.y, w, d, top);
   s.g = g;

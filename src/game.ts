@@ -6,17 +6,24 @@ import { reserveNetwork, Space } from './sim/space';
 import { Terrain } from './sim/terrain';
 import { displaced, standingSpace, starterNetwork, townBuildings, type Building } from './sim/town';
 import { Traffic } from './sim/traffic';
+import { weightOf } from './sim/demand';
+import { Growth, type Change, type GrowthSave } from './sim/growth';
+import { changedLand, starterZones, type Zones } from './sim/zones';
 import { History } from './sim/history';
 import type { Control } from './sim/junction';
 import type { BridgeStyle } from './sim/roadTypes';
 
 export interface Box { x0: number; z0: number; x1: number; z1: number }
+/** What the player has decided, and so what undo goes back over. */
+interface City { readonly net: Network; readonly zones: Zones }
+/** What kind of change listeners are told about. */
+export type What = 'net' | 'zones' | 'buildings';
 
 /** The current city: one source of truth, with everything else worked out from the network. */
 export class Game {
   terrain: Terrain;
   buildings: Building[];
-  private readonly history: History<Network>;
+  private readonly history: History<City>;
   structures!: ReadonlyMap<number, Interval[]>;
   /** Walled cuttings, for underpasses and tunnel entrances. */
   troughs!: ReadonlyMap<number, Span[]>;
@@ -28,30 +35,36 @@ export class Game {
   standing = new Space();
   private byId = new Map<number, Building>();
   readonly traffic: Traffic;
-  private readonly listeners: ((dirty: Box[]) => void)[] = [];
+  readonly growth: Growth;
+  private readonly listeners: ((dirty: Box[], what: What) => void)[] = [];
 
-  constructor(public seed: number, net?: Network) {
+  constructor(public seed: number, net?: Network, zones?: Zones | null, grown?: GrowthSave | null) {
     this.terrain = new Terrain(seed);
     const starter = starterNetwork(this.terrain);
-    this.buildings = townBuildings(this.terrain, starter);
+    const first = townBuildings(this.terrain, starter), razed = new Set(grown?.razed);
+    this.buildings = [...first.filter((b) => !razed.has(b.id)), ...(grown?.built ?? []).map((b) => ({ ...b }))];
     this.byId = new Map(this.buildings.map((b) => [b.id, b]));
-    this.history = new History(net ?? starter);
+    this.history = new History({ net: net ?? starter, zones: zones ?? starterZones(this.terrain) });
     this.derive();
     this.traffic = new Traffic(this.net, this.buildings, this.gone, seed);
+    this.traffic.base = weightOf(first) * 0.53;
     this.traffic.prime(130);
+    this.growth = new Growth(this, seed, grown ?? undefined);
   }
-  get net(): Network { return this.history.value; }
+  get net(): Network { return this.history.value.net; }
+  get zones(): Zones { return this.history.value.zones; }
   get canUndo(): boolean { return this.history.canUndo; }
   get canRedo(): boolean { return this.history.canRedo; }
-  onChange(f: (dirty: Box[]) => void): void { this.listeners.push(f); }
+  onChange(f: (dirty: Box[], what: What) => void): void { this.listeners.push(f); }
 
   private derive(): void {
     this.structures = structures(this.net, this.terrain);
     this.troughs = troughs(this.net, this.structures, this.terrain);
     this.space = reserveNetwork(this.net, this.structures, this.terrain);
     ({ gone: this.gone, shapes: this.shapes } = this.settle(this.net, this.space));
-    this.standing = standingSpace(this.buildings.filter((b) => !this.gone.has(b.id)), this.shapes, this.terrain);
+    this.standing = this.stood();
   }
+  private stood(): Space { return standingSpace(this.buildings.filter((b) => !this.gone.has(b.id)), this.shapes, this.terrain); }
   /** Which buildings give way to roads, and which are shaped round them. */
   private settle(net: Network, space: Space): { gone: Set<number>; shapes: Map<number, Shape> } {
     const shapes = shapesOf(net.segs.values(), (s) => pathOf(s).pts, this.byId, this.terrain);
@@ -60,9 +73,14 @@ export class Game {
     for (const id of gone) shapes.delete(id);
     return { gone, shapes };
   }
-  private changed(before: Network): void {
+  private tell(dirty: Box[], what: What): void { for (const f of this.listeners) f(dirty, what); }
+  private changed(city: City): void {
+    if (city.zones !== this.zones) { if (city.net === this.net) this.growth.survey(); this.tell(changedLand(city.zones, this.zones), 'zones'); }
+    if (city.net === this.net) return;
+    const before = city.net;
     this.derive();
     this.traffic.setNetwork(this.net, this.gone);
+    this.growth.survey(); this.growth.access.recount();
     const dirty: Box[] = [];
     for (const [from, other] of [[before, this.net], [this.net, before]] as const) {
       for (const [id, s] of from.segs) {
@@ -72,14 +90,38 @@ export class Game {
       }
       for (const [id, n] of from.nodes) if (other.nodes.get(id)?.ctl !== n.ctl) dirty.push({ x0: n.x - 60, z0: n.z - 60, x1: n.x + 60, z1: n.z + 60 });
     }
-    for (const f of this.listeners) f(dirty);
+    this.tell(dirty, 'net');
   }
-  private apply(next: Network): void {
-    const before = this.net;
-    if (next === before) return;
-    this.history.push(next);
+  private apply(next: Partial<City>): void {
+    const before = this.history.value, now = { ...before, ...next };
+    if (now.net === before.net && now.zones === before.zones) return;
+    this.history.push(now);
     this.changed(before);
   }
+  /** Takes on newly painted zones, as one undo step. */
+  setZones(zones: Zones): void { this.apply({ zones }); }
+
+  /** City time as growth counts it, in seconds. */
+  get now(): number { return this.growth.tick + this.part / 10; }
+  private part = 0;
+  /** One tenth of a second of city time. */
+  step(): void {
+    this.traffic.step();
+    if (++this.part < 10) return;
+    this.part = 0;
+    const c = this.growth.step();
+    if (c) this.grew(c);
+  }
+  private grew(c: Change): void {
+    for (const b of c.removed) { this.byId.delete(b.id); this.gone.delete(b.id); }
+    for (const b of c.added) this.byId.set(b.id, b);
+    this.stand = null;
+    if (c.added.length || c.removed.length) this.standing = this.stood();
+    // Trips start once a building is finished, and stop when it is cleared.
+    if (c.finished.length || c.removed.some((b) => b.until === undefined)) { this.traffic.setBuildings(this.buildings, this.gone); this.growth.access.recount(false); }
+    this.tell([...c.added, ...c.removed].map((b) => { const r = Math.hypot(b.w, b.d) / 2 + 2; return { x0: b.x - r, z0: b.z - r, x1: b.x + r, z1: b.z + r }; }), 'buildings');
+  }
+  building(id: number): Building | undefined { return this.byId.get(id); }
 
   /** `replace` is a road being reshaped: it is taken out first, in the same undo step. */
   without(replace?: number): Network { return replace === undefined ? this.net : demolish(this.net, [replace]); }
@@ -99,20 +141,20 @@ export class Game {
     return this.base.value;
   }
   /** Takes on a network worked out elsewhere, as one undo step. */
-  adopt(net: Network): void { this.apply(net); }
+  adopt(net: Network): void { this.apply({ net }); }
   /** `merge` joins the road's ends as merging lanes, without a crossing, wherever that can be done. */
   build(plan: Plan, replace?: number, merge = false): void {
     const base = this.baseFor(replace);
     let net = commit(base, plan);
     if (merge) for (const id of mergeable(base, plan, net)) net = setControl(net, id, { kind: 'merge' });
-    this.apply(net);
+    this.apply({ net });
   }
   /** Whether a planned road could merge at either end. */
   canMerge(plan: Plan, replace?: number): boolean { const base = this.baseFor(replace); return plan.ok && !!(plan.from || plan.to) && mergeable(base, plan, commit(base, plan)).length > 0; }
-  demolish(ids: number[]): void { this.apply(demolish(this.net, ids)); }
-  setBridge(id: number, bridge: BridgeStyle): void { this.apply(restyle(this.net, id, { bridge })); }
-  setControl(node: number, ctl: Control): void { this.apply(setControl(this.net, node, ctl)); }
-  clearRoads(): void { this.apply({ ...emptyNetwork(), nextId: this.net.nextId }); }
-  undo(): boolean { const b = this.net, ok = this.history.undo(); if (ok) this.changed(b); return ok; }
-  redo(): boolean { const b = this.net, ok = this.history.redo(); if (ok) this.changed(b); return ok; }
+  demolish(ids: number[]): void { this.apply({ net: demolish(this.net, ids) }); }
+  setBridge(id: number, bridge: BridgeStyle): void { this.apply({ net: restyle(this.net, id, { bridge }) }); }
+  setControl(node: number, ctl: Control): void { this.apply({ net: setControl(this.net, node, ctl) }); }
+  clearRoads(): void { this.apply({ net: { ...emptyNetwork(), nextId: this.net.nextId } }); }
+  undo(): boolean { const b = this.history.value, ok = this.history.undo(); if (ok) this.changed(b); return ok; }
+  redo(): boolean { const b = this.history.value, ok = this.history.redo(); if (ok) this.changed(b); return ok; }
 }

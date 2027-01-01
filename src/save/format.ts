@@ -3,8 +3,10 @@ import { ROAD_TYPES } from '../sim/roadTypes';
 import type { P2 } from '../sim/curve';
 import { MAX_GREEN, MIN_GREEN, type Control } from '../sim/junction';
 import { LEVELS, type Level } from '../sim/traffic';
+import { validGrowth, type GrowthSave } from '../sim/growth';
+import { packZones, unpackZones, type Zones } from '../sim/zones';
 
-export const SAVE_VERSION = 2;
+export const SAVE_VERSION = 3;
 
 /** Where a long-distance route will join this city's network. Used from Stage 7. */
 export interface Gateway { id: number; mode: string; node: number }
@@ -17,6 +19,10 @@ export interface CitySave {
   gateways: Gateway[];
   /** How busy the roads are. Junction control is kept on the network's nodes. */
   traffic: { level: Level };
+  /** Painted land. Null, as in saves from before zones, stands for the zones a new city starts with. */
+  zones: [number, string][] | null;
+  /** Buildings grown so far. */
+  growth: GrowthSave | null;
 }
 export interface Save { app: 'city-world'; version: number; savedAt: string; mode: 'sandbox' | 'challenge'; activeCity: number; cities: CitySave[] }
 
@@ -24,16 +30,17 @@ export function packNetwork(n: Network): CitySave['network'] {
   return { nextId: n.nextId, nodes: [...n.nodes.values()], segs: [...n.segs.values()] };
 }
 
-export function makeSave(net: Network, seed: number, name: string, level: Level = 'normal', now = new Date()): Save {
+export function makeSave(net: Network, seed: number, name: string, level: Level = 'normal', zones: Zones | null = null, growth: GrowthSave | null = null, now = new Date()): Save {
   return {
     app: 'city-world', version: SAVE_VERSION, savedAt: now.toISOString(), mode: 'sandbox', activeCity: 1,
-    cities: [{ id: 1, name, origin: { x: 0, z: 0 }, seed, network: packNetwork(net), gateways: [], traffic: { level } }],
+    cities: [{ id: 1, name, origin: { x: 0, z: 0 }, seed, network: packNetwork(net), gateways: [], traffic: { level }, zones: zones && packZones(zones), growth }],
   };
 }
 
 /** migrations[n] turns a version n save into version n + 1. */
 const migrations: Record<number, (s: Record<string, unknown>) => Record<string, unknown>> = {
   1: (s) => ({ ...s, version: 2, cities: Array.isArray(s['cities']) ? s['cities'].map((c: object) => ({ ...c, traffic: { level: 'normal' } })) : [] }),
+  2: (s) => ({ ...s, version: 3, cities: Array.isArray(s['cities']) ? s['cities'].map((c: object) => ({ ...c, zones: null, growth: null })) : [] }),
 };
 
 export class SaveError extends Error {}
@@ -45,7 +52,7 @@ const control = (c: Control | undefined): boolean => c === undefined || (typeof 
   && (c.split === undefined || typeof c.split === 'boolean') && (c.ban === undefined || (Array.isArray(c.ban) && c.ban.every((b) => typeof b === 'string'))));
 
 /** Checks a save completely before anything is replaced. Throws SaveError with a message for the player. */
-export function parseSave(raw: unknown): { save: Save; city: CitySave; network: Network } {
+export function parseSave(raw: unknown): { save: Save; city: CitySave; network: Network; zones: Zones | null } {
   let s = raw as Record<string, unknown>;
   if (typeof s !== 'object' || s === null || s['app'] !== 'city-world' || !num(s['version'])) throw new SaveError('This is not a City World save file.');
   if ((s['version'] as number) > SAVE_VERSION) throw new SaveError('This save was made by a newer version of the game.');
@@ -72,5 +79,7 @@ export function parseSave(raw: unknown): { save: Save; city: CitySave; network: 
     segs.set(g.id, g);
     top = Math.max(top, g.id + 1);
   }
-  return { save, city, network: { nodes, segs, nextId: top } };
+  const zones = city.zones === null ? null : unpackZones(city.zones);
+  if ((city.zones !== null && !zones) || (city.growth !== null && !validGrowth(city.growth))) throw bad();
+  return { save, city, network: { nodes, segs, nextId: top }, zones };
 }
