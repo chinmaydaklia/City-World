@@ -14,6 +14,7 @@ import { planPiece, type PiecePlan, type PieceSpec } from './sim/pieces';
 import { retype, type Plan } from './sim/plan';
 import { junctionOf, type Control, type Junction } from './sim/junction';
 import { LEVELS, STEP, type Level, type Pose3, type Vehicle } from './sim/traffic';
+import { CITY_HALF } from './sim/terrain';
 
 export type Mode = 'look' | 'road' | 'kill';
 const TIMES = ['day', 'evening', 'night'] as const;
@@ -105,7 +106,7 @@ export class App {
   }
   private movePiece(dx: number, dz: number): void {
     if (!this.hand) return;
-    const lim = 6100;
+    const lim = CITY_HALF;
     this.hand.x = Math.max(-lim, Math.min(lim, this.hand.x + dx)); this.hand.z = Math.max(-lim, Math.min(lim, this.hand.z + dz));
     this.placePiece();
   }
@@ -172,7 +173,7 @@ export class App {
     // A slow phone runs the city a little slower rather than freezing the picture.
     while (this.behind >= STEP) { t.step(); this.behind -= STEP; if (performance.now() - t0 > 12) this.behind = Math.min(this.behind, STEP * 0.99); }
     this.view.part = this.behind / STEP;
-    if (this.watched?.gone) { if (this.following || this.watched) this.ui.toast(this.watched.exit > 0 ? 'Arrived' : 'That trip has ended'); this.watch(null); }
+    if (this.watched?.gone) { this.ui.toast(this.watched.exit > 0 ? 'Arrived' : 'That trip has ended'); this.watch(null); }
     if (this.watched && this.following) {
       const g = this.view.rig.goal;
       if (Math.hypot(g.x - this.lastGoal.x, g.z - this.lastGoal.z) > 0.5) { this.following = false; this.ui.refresh(); return; }
@@ -181,7 +182,7 @@ export class App {
     }
   }
 
-  demolishSelected(): void { const ids = this.selected.map((s) => s.id); this.selected = []; this.game.demolish(ids); this.select([]); }
+  demolishSelected(): void { const ids = this.selected.map((s) => s.id); this.selected = []; this.game.demolish(ids); }
   reshape(s: Segment): void { this.setMode('road'); this.shelf = false; this.draw.reshape(s); }
   /** Changes the type of the picked roads. */
   retype(type: RoadTypeId): void { const r = retype(this.game.net, this.selected.map((s) => s.id), type); if ('why' in r) this.ui.toast(r.why, 5000); else this.game.adopt(r.net); }
@@ -197,7 +198,7 @@ export class App {
   toggleFlat(): void { this.view.rig.setFlat(!this.view.rig.flat); this.ui.refresh(); }
   north(): void { const g = this.view.rig.goal; g.yaw = Math.round(g.yaw / (Math.PI * 2)) * Math.PI * 2; }
   nextTime(): void { this.view.setTime(TIMES[(TIMES.indexOf(this.view.env.time) + 1) % 3]!, this.view.rig.instant); this.ui.refresh(); }
-  setQuality(q: Quality): void { this.view.setQuality(q); try { localStorage.setItem('quality', q); } catch { /* storage may be off */ } }
+  setQuality(q: Quality): void { this.view.setQuality(q); try { localStorage.setItem('city-world-quality', q); } catch { /* storage may be off */ } }
   rename(n: string): void { this.name = n.trim() || DEFAULT_NAME; this.ui.refresh(); this.queueSave(); }
 
   private drafted(): void {
@@ -271,10 +272,11 @@ export class App {
     if (k > 1) rig.goal.dist *= k;
   }
   private key(e: KeyboardEvent): void {
-    if (e.target instanceof HTMLInputElement || document.querySelector('dialog[open]')) return;
+    const t = e.target;
+    if (t instanceof HTMLInputElement || t instanceof HTMLTextAreaElement || t instanceof HTMLSelectElement || document.querySelector('dialog[open]')) return;
     const k = e.key.toLowerCase();
-    if ((e.ctrlKey || e.metaKey) && k === 'z') { e.preventDefault(); if (e.shiftKey) this.redo(); else this.undo(); } else if ((e.ctrlKey || e.metaKey) && k === 'y') { e.preventDefault(); this.redo(); } else if (k === 'escape') { if (this.piece) { this.dropPiece(); this.ui.refresh(); } else if (this.draw.active) this.draw.cancel(); else this.setMode('look'); } else if (k === 'enter' && this.mode === 'road' && !(e.target instanceof HTMLButtonElement)) { if (this.piece) this.buildPiece(); else this.build(); }
-    else if (e.target === document.body && k.startsWith('arrow')) this.view.rig.pan(k === 'arrowleft' ? 60 : k === 'arrowright' ? -60 : 0, k === 'arrowup' ? 60 : k === 'arrowdown' ? -60 : 0);
+    if ((e.ctrlKey || e.metaKey) && k === 'z') { e.preventDefault(); if (e.shiftKey) this.redo(); else this.undo(); } else if ((e.ctrlKey || e.metaKey) && k === 'y') { e.preventDefault(); this.redo(); } else if (k === 'escape') { if (this.piece) { this.dropPiece(); this.ui.refresh(); } else if (this.draw.active) this.draw.cancel(); else this.setMode('look'); } else if (k === 'enter' && this.mode === 'road' && !(t instanceof HTMLButtonElement)) { if (this.piece) this.buildPiece(); else this.build(); }
+    else if (k.startsWith('arrow') && !(t instanceof HTMLElement && t.closest('[role="slider"]'))) { e.preventDefault(); this.view.rig.pan(k === 'arrowleft' ? 60 : k === 'arrowright' ? -60 : 0, k === 'arrowup' ? 60 : k === 'arrowdown' ? -60 : 0); }
   }
 
   // ---- Saving ----
@@ -291,7 +293,9 @@ export class App {
     const url = URL.createObjectURL(new Blob([JSON.stringify(this.snapshot())], { type: 'application/json' })), a = document.createElement('a');
     a.href = url;
     a.download = `${this.name.replace(/[^\p{L}\p{N}]+/gu, '-').toLowerCase()}-${new Date().toISOString().slice(0, 10)}.json`;
+    document.body.appendChild(a);
     a.click();
+    a.remove();
     setTimeout(() => URL.revokeObjectURL(url), 10000);
   }
   /** Replaces the city only after the whole file has been checked. */
@@ -319,8 +323,9 @@ export class App {
     let last = performance.now();
     const loop = (now: number) => {
       requestAnimationFrame(loop);
-      this.simulate((now - last) / 1000);
-      this.view.frame((now - last) / 1000);
+      const dt = Math.max(0, (now - last) / 1000);
+      this.simulate(dt);
+      this.view.frame(dt);
       last = now;
       this.ui.track();
       this.ui.magnify(this.lens);
@@ -336,7 +341,7 @@ export async function startApp(canvas: HTMLCanvasElement): Promise<App> {
     if (r) start = { seed: r.city.seed, name: r.city.name, net: r.network, level: r.city.traffic.level };
   } catch (e) { if (e instanceof SaveError) note = `${e.message} It has been set aside and a new city started.`; }
   const app = new App(canvas, start);
-  try { const q = localStorage.getItem('quality'); if (q === 'low' || q === 'medium' || q === 'high') app.view.setQuality(q); } catch { /* storage may be off */ }
+  try { const q = localStorage.getItem('city-world-quality') ?? localStorage.getItem('quality'); if (q === 'low' || q === 'medium' || q === 'high') app.view.setQuality(q); } catch { /* storage may be off */ }
   if (note) app.ui.toast(note, 7000);
   app.run();
   return app;

@@ -97,7 +97,9 @@ export class Vehicles {
       t.pose(v, p, ago);
       this.ball.center.set(p.x, p.y, p.z);
       if (!this.frustum.intersectsSphere(this.ball)) return;
-      const d = Math.hypot(p.x - eye.x, p.y - eye.y, p.z - eye.z), nb = this.near.get(v.kind)!, b = d < fine && nb.n < 260 ? nb : this.far.get(v.kind)!, i = b.n++;
+      const d = Math.hypot(p.x - eye.x, p.y - eye.y, p.z - eye.z), nb = this.near.get(v.kind)!, fb = this.far.get(v.kind)!, b = d < fine && nb.n < 260 ? nb : fb;
+      if (b.n >= b.mesh.instanceMatrix.count) return;
+      const i = b.n++;
       const m = b.mesh.instanceMatrix.array as Float32Array, k = i * 16, wide = size * (1 + (big - 1) * 1.25), long = size * (1 + (big - 1) * 0.45), tall = size * (v.kind === 'car' ? 0.95 + v.look * 0.14 : 0.98 + v.look * 0.05);
       const { ux, uz, climb } = p;
       m[k] = ux * long; m[k + 1] = climb * long; m[k + 2] = uz * long; m[k + 3] = 0;
@@ -131,7 +133,9 @@ export class Vehicles {
 function signal(v: Vehicle): number {
   if (v.exit > 0) return -1;
   if (v.slid < v.slideLen) return v.slideFrom < 0 ? 1 : -1;
-  const e = v.path[0]!, t = e.kind === 'turn' ? e : v.path[1];
+  const e = v.path[0];
+  if (!e) return 0;
+  const t = e.kind === 'turn' ? e : v.path[1];
   if (!t || t.kind !== 'turn' || t.at.j.arms.length < 3 || (e.kind === 'lane' && e.length - v.s > 45)) return 0;
   return Math.abs(t.bearing) < 0.6 ? 0 : t.at.j.ring && e.kind === 'turn' && e.length - v.s < 14 ? -1 : Math.sign(t.bearing);
 }

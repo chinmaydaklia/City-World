@@ -42,7 +42,7 @@ const pt = (v: unknown): boolean => typeof v === 'object' && v !== null && num((
 
 const control = (c: Control | undefined): boolean => c === undefined || (typeof c === 'object' && c !== null && ['auto', 'giveway', 'signals', 'roundabout'].includes(c.kind)
   && (c.green === undefined || (Array.isArray(c.green) && c.green.length < 12 && c.green.every((g) => num(g) && g >= MIN_GREEN && g <= MAX_GREEN)))
-  && (c.split === undefined || typeof c.split === 'boolean') && (c.ban === undefined || (Array.isArray(c.ban) && c.ban.every((b) => typeof b === 'string'))));
+  && (c.split === undefined || typeof c.split === 'boolean') && (c.ban === undefined || (Array.isArray(c.ban) && c.ban.length <= 64 && c.ban.every((b) => typeof b === 'string'))));
 
 /** Checks a save completely before anything is replaced. Throws SaveError with a message for the player. */
 export function parseSave(raw: unknown): { save: Save; city: CitySave; network: Network } {
@@ -56,7 +56,7 @@ export function parseSave(raw: unknown): { save: Save; city: CitySave; network: 
   }
   const save = s as unknown as Save, bad = () => new SaveError('This save file is damaged.');
   const city = Array.isArray(save.cities) ? save.cities.find((c) => c?.id === save.activeCity) : undefined;
-  if (!city || !num(city.seed) || !city.network || !Array.isArray(city.network.nodes) || !Array.isArray(city.network.segs) || !city.traffic || !Object.hasOwn(LEVELS, city.traffic.level)) throw bad();
+  if (!city || typeof city.name !== 'string' || !num(city.seed) || !city.network || !Array.isArray(city.network.nodes) || !Array.isArray(city.network.segs) || !Array.isArray(city.gateways) || !city.traffic || !Object.hasOwn(LEVELS, city.traffic.level)) throw bad();
   const nodes = new Map<number, NetNode>(), segs = new Map<number, Segment>();
   let top = emptyNetwork().nextId;
   for (const n of city.network.nodes) {
@@ -65,7 +65,7 @@ export function parseSave(raw: unknown): { save: Save; city: CitySave; network: 
     top = Math.max(top, n.id + 1);
   }
   for (const g of city.network.segs) {
-    if (!g || !num(g.id) || g.mode !== 'road' || !Object.hasOwn(ROAD_TYPES, g.type) || !nodes.has(g.a) || !nodes.has(g.b)
+    if (!g || !num(g.id) || g.mode !== 'road' || !Object.hasOwn(ROAD_TYPES, g.type) || !nodes.has(g.a) || !nodes.has(g.b) || g.a === g.b
       || !Array.isArray(g.c) || g.c.length !== 4 || !g.c.every(pt) || !Array.isArray(g.ys) || g.ys.length < 2 || !g.ys.every(num)
       || !['auto', 'beam', 'arch', 'cable'].includes(g.bridge)) throw bad();
     segs.set(g.id, g);

@@ -59,7 +59,7 @@ export class View {
   }
   load(game: Game): void {
     this.game = game;
-    if (this.city) { this.scene.remove(this.city); this.city.traverse((o) => { if (o instanceof THREE.Mesh) o.geometry.dispose(); }); }
+    if (this.city) { this.scene.remove(this.city); this.city.traverse((o) => { if (o instanceof THREE.Mesh || o instanceof THREE.LineSegments) o.geometry.dispose(); }); }
     this.city = new THREE.Group();
     this.land = new Land(game.terrain, game); this.roads = new Roads(game); this.buildings = new Buildings(game); this.trees = new Trees(game); this.preview = new Preview(game.terrain);
     this.city.add(this.land.group, this.roads.group, this.roads.ghosts, this.buildings.group, this.trees.group, this.preview.group);

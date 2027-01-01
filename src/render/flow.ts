@@ -86,7 +86,9 @@ export class Flow {
   showRoute(t: Traffic, v: Vehicle | null, metresPerPixel: number): void {
     this.route.visible = v !== null;
     if (!v) { this.routeKey = ''; return; }
-    const w = Math.max(0.7, metresPerPixel * 2), key = `${v.id}|${v.route.length}|${v.path[0]!.kind}|${Math.round(v.s / 8)}|${w.toFixed(1)}`;
+    const here0 = v.path[0];
+    if (!here0) { this.route.visible = false; this.routeKey = ''; return; }
+    const w = Math.max(0.7, metresPerPixel * 2), key = `${v.id}|${v.route.length}|${here0.kind}|${Math.round(v.s / 8)}|${w.toFixed(1)}`;
     if (key === this.routeKey) return;
     this.routeKey = key;
     const pos: number[] = [], idx: number[] = [], dest = t.places.byBuilding.get(v.to);

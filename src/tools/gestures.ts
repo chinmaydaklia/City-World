@@ -32,6 +32,7 @@ export function attachGestures(el: HTMLElement, rig: Rig, on: Handlers): void {
       return;
     }
     if (live.size > 2) return;
+    if (e.pointerType === 'mouse' && e.button > 2) return;
     if (e.button === 2 || e.button === 1) { mode = e.button === 2 ? 'turn' : 'pan'; return; }
     mode = 'wait';
     grabbed = on.down(p);

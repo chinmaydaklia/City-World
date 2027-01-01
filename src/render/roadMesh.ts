@@ -29,7 +29,7 @@ function slices(path: Path, s0: number, s1: number): PathPoint[] {
     if (p.s <= s0 + 0.5) continue;
     if (p.s >= s1 - 0.5) break;
     const l = out[out.length - 1]!, next = path.pts[i + 1] ?? p;
-    const g = (p.y - prev.y) / (p.s - prev.s), g2 = (next.y - p.y) / (next.s - p.s || 1);
+    const g = (p.y - prev.y) / (p.s - prev.s || 1), g2 = (next.y - p.y) / (next.s - p.s || 1);
     if (Number.isNaN(slope)) slope = g;
     if (l.tx * next.tx + l.tz * next.tz < 0.9995 || Math.abs(g2 - slope) > 0.004 || p.s - l.s > 40) { out.push(p); slope = g2; }
   }

@@ -142,6 +142,7 @@ export class Buildings {
     }
     this.busy = next !== null;
     if (!next) { this.job = null; return; }
+    if (this.job && this.job.c !== next) this.job = null;
     const j = (this.job ??= { c: next, m: new Mesh(), i: 0 }), end = performance.now() + ms;
     while (j.i < j.c.list.length && performance.now() < end) { const b = j.c.list[j.i++]!; if (!this.game.gone.has(b.id)) design(b, this.ground(b), j.m, j.m); }
     if (j.i < j.c.list.length) return;

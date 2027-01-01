@@ -27,7 +27,7 @@ export async function readSave(): Promise<ReturnType<typeof parseSave> | null> {
   const raw: unknown = await run('readonly', (o) => o.get(KEY));
   if (raw === undefined) return null;
   try { return parseSave(raw); } catch (e) {
-    await run('readwrite', (o) => o.put(raw, `damaged-${Date.now()}`));
+    try { await run('readwrite', (o) => o.put(raw, `damaged-${Date.now()}`)); } catch { /* quota or storage error must not mask the original SaveError */ }
     throw e;
   }
 }

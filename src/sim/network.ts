@@ -119,8 +119,8 @@ export function armsOf(net: Network, node: number): readonly Arm[] {
     for (const seg of net.segs.values()) {
       const { pts } = pathOf(seg), p = pts[0]!, q = pts[pts.length - 1]!, p1 = pts[1]!, q1 = pts[pts.length - 2]!;
       const add = (id: number, arm: Arm) => { const l = m!.get(id); if (l) l.push(arm); else m!.set(id, [arm]); };
-      add(seg.a, { seg, atA: true, dx: p.tx, dz: p.tz, slope: (p1.y - p.y) / (p1.s - p.s) });
-      add(seg.b, { seg, atA: false, dx: -q.tx, dz: -q.tz, slope: (q1.y - q.y) / (q.s - q1.s) });
+      add(seg.a, { seg, atA: true, dx: p.tx, dz: p.tz, slope: (p1.y - p.y) / (p1.s - p.s || 1) });
+      add(seg.b, { seg, atA: false, dx: -q.tx, dz: -q.tz, slope: (q1.y - q.y) / (q.s - q1.s || 1) });
     }
     armCache.set(net, m);
   }

@@ -23,8 +23,9 @@ svg { display: block; }
 .panel { width: min(100%, 520px); background: var(--panel); border-radius: 16px; padding: 9px; box-shadow: 0 6px 22px rgba(4, 20, 24, .35); display: grid; gap: 8px; }
 .panel[hidden], [hidden] { display: none !important; }
 .row { display: flex; align-items: center; gap: 8px; min-width: 0; }
-.types { display: flex; gap: 6px; overflow-x: auto; scrollbar-width: none; margin: 0 -10px; padding: 0 10px; pointer-events: auto; touch-action: pan-x; }
-.types::-webkit-scrollbar { display: none; }
+.types { display: flex; gap: 6px; overflow-x: auto; scrollbar-width: thin; scrollbar-color: rgba(169, 194, 193, .45) transparent; margin: 0 -10px; padding: 0 10px 4px; pointer-events: auto; touch-action: pan-x; }
+.types::-webkit-scrollbar { height: 4px; }
+.types::-webkit-scrollbar-thumb { background: rgba(169, 194, 193, .45); border-radius: 2px; }
 .types button { flex: 0 0 82px; height: 78px; border-radius: 12px; background: var(--raise); display: grid; justify-items: center; align-content: center; gap: 5px; font-size: 13px; border: 2px solid transparent; }
 .types button[aria-pressed=true] { border-color: var(--accent); }
 .types .cut { height: 34px; display: grid; place-items: center; }
@@ -34,6 +35,7 @@ svg { display: block; }
 .chip { min-height: 44px; padding: 0 14px; border-radius: 12px; background: var(--raise); white-space: nowrap; }
 .chip[aria-pressed=true] { box-shadow: 0 0 0 1.5px var(--accent) inset; }
 .go { background: var(--accent); color: var(--on-accent); font-weight: 700; flex: 1; min-height: 48px; border-radius: 12px; font-size: 16px; }
+.go:disabled { background: #26494f; color: #9db7b5; opacity: 1; }
 .no { min-height: 48px; padding: 0 16px; border-radius: 12px; background: var(--raise); }
 .kill { background: #d9483c; color: #fff; font-weight: 700; flex: 1; min-height: 48px; border-radius: 12px; }
 .stats { display: grid; grid-template-columns: repeat(4, 1fr); gap: 4px; }
@@ -50,15 +52,15 @@ h2 { font-size: 17px; margin: 0; font-weight: 650; flex: 1; }
 .top button { width: 46px; height: 46px; border-radius: 14px; background: var(--panel); display: grid; place-items: center; font-weight: 650; font-size: 14px; }
 .top button[aria-pressed=true] { background: var(--accent); color: var(--on-accent); }
 .compass { touch-action: none; }
-.place { position: absolute; top: calc(10px + var(--st)); left: calc(12px + var(--sl)); text-shadow: 0 1px 5px rgba(5, 25, 30, .75); }
+.place { position: absolute; top: calc(10px + var(--st)); left: calc(12px + var(--sl)); text-shadow: 0 1px 6px rgba(4, 20, 24, .92), 0 0 14px rgba(4, 20, 24, .65); }
 .place b { display: block; font-size: 19px; font-weight: 700; letter-spacing: -.01em; }
 .place span { font-size: 13px; font-variant-numeric: tabular-nums; }
 
 #ui .place button { pointer-events: auto; }
 .place .speed { width: max-content; display: flex; margin-top: 8px; background: var(--panel); border-radius: 12px; padding: 2px; text-shadow: none; }
-.speed button { width: 42px; height: 42px; border-radius: 10px; display: grid; place-items: center; font-size: 14px; font-weight: 650; color: var(--dim); }
+.speed button { width: 44px; height: 44px; border-radius: 10px; display: grid; place-items: center; font-size: 14px; font-weight: 650; color: var(--dim); }
 .speed button[aria-pressed=true] { background: var(--raise); color: var(--text); box-shadow: 0 0 0 1.5px var(--accent) inset; }
-.gave { display: block; margin-top: 6px; min-height: 40px; padding: 0 12px; border-radius: 12px; background: #7e2a24; text-shadow: none; font-size: 13.5px; }
+.gave { display: block; margin-top: 6px; min-height: 44px; padding: 0 12px; border-radius: 12px; background: #7e2a24; text-shadow: none; font-size: 13.5px; }
 .ramp { flex: 1; height: 10px; border-radius: 5px; background: linear-gradient(90deg, #db1f1a, #fabd29 48%, #1abd9e); }
 .phase b { min-width: 44px; } .phase .label { flex: 1; } .phase output { min-width: 48px; text-align: center; font-weight: 650; font-variant-numeric: tabular-nums; }
 .phase .no { min-height: 44px; width: 48px; padding: 0; font-size: 20px; }
@@ -80,17 +82,31 @@ h2 { font-size: 17px; margin: 0; font-weight: 650; flex: 1; }
 .guide { position: absolute; inset: 0; width: 100%; height: 100%; }
 .lens { position: absolute; left: 0; top: 0; width: 132px; height: 132px; margin: -66px; border-radius: 50%; border: 3px solid #fff; box-shadow: 0 4px 18px rgba(0, 0, 0, .45); }
 
-.toast { position: absolute; left: 50%; top: calc(env(safe-area-inset-top) + 128px); transform: translateX(-50%); max-width: min(86vw, 420px); background: var(--panel); padding: 10px 16px; border-radius: 12px; font-size: 14.5px; }
+.toast { position: absolute; left: 50%; top: calc(var(--st) + 176px); transform: translateX(-50%); max-width: min(86vw, 420px); background: var(--panel); border: 1px solid var(--line); box-shadow: 0 6px 22px rgba(4, 20, 24, .45); padding: 10px 16px; border-radius: 12px; font-size: 14.5px; z-index: 20; }
 dialog { border: 0; border-radius: 20px; background: #12343b; color: var(--text); width: min(94vw, 440px); max-height: 88vh; padding: 18px; pointer-events: auto; overflow: auto; }
 dialog::backdrop { background: rgba(5, 24, 28, .55); }
 dialog .stack { display: grid; gap: 12px; }
 dialog .chip { width: 100%; text-align: left; min-height: 48px; }
 dialog p { margin: 0; color: var(--dim); }
 dialog input { width: 100%; font: inherit; font-size: 20px; padding: 10px 12px; border-radius: 12px; border: 1.5px solid var(--line); background: #0b252b; color: var(--text); user-select: text; -webkit-user-select: text; }
+dialog input[aria-invalid=true] { border-color: var(--bad); }
 .help { display: grid; grid-template-columns: auto 1fr; gap: 6px 12px; font-size: 14px; }
 .help dt { font-weight: 650; } .help dd { margin: 0; color: var(--dim); }
 
-@media (max-width: 380px) { .bar button { width: 56px; } .stats b { font-size: 14.5px; } }
+@media (max-width: 400px) {
+  .style-row { flex-wrap: wrap; }
+  .style-row .seg { flex: 1 1 100%; }
+  .style-row .chip { flex: 1; }
+}
+@media (max-width: 380px) {
+  .bar button { width: 60px; font-size: 11px; }
+  .seg button { font-size: 12.5px; padding: 0 3px; }
+  .stats b { font-size: 14.5px; }
+}
+@media (max-height: 740px) and (orientation: portrait) {
+  .wheel { height: 96px; }
+  .has-rail .top button:nth-child(n+3) { display: none; }
+}
 @media (orientation: landscape) and (max-height: 520px) {
   .dock { align-items: flex-start; }
   .panel { width: min(60vw, 480px); gap: 7px; padding: 8px; }
