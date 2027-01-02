@@ -1,17 +1,18 @@
-import { demolish, emptyNetwork, pathOf, restyle, setControl, type Network } from './sim/network';
+import { demolish, emptyNetwork, pathAt, pathOf, restyle, setControl, type Network } from './sim/network';
 import { commit, mergeable, planRoute, type Draft, type Plan } from './sim/plan';
-import { structures, troughs, type Interval, type Span } from './sim/profile';
+import { kindAt, structures, troughs, type Interval, type Span } from './sim/profile';
 import { shapesOf, type Shape } from './sim/meet';
 import { reserveNetwork, Space } from './sim/space';
 import { Terrain } from './sim/terrain';
 import { displaced, standingSpace, starterNetwork, townBuildings, type Building } from './sim/town';
-import { Traffic } from './sim/traffic';
+import { Traffic, type Takings } from './sim/traffic';
 import { weightOf } from './sim/demand';
 import { Growth, type Change, type GrowthSave } from './sim/growth';
 import { changedLand, starterZones, type Zones } from './sim/zones';
 import { History } from './sim/history';
 import type { Control } from './sim/junction';
-import type { BridgeStyle } from './sim/roadTypes';
+import { halfWidth, type BridgeStyle } from './sim/roadTypes';
+import { TOLL_ROOM } from './sim/lanes';
 
 export interface Box { x0: number; z0: number; x1: number; z1: number }
 /** What the player has decided, and so what undo goes back over. */
@@ -38,7 +39,7 @@ export class Game {
   readonly growth: Growth;
   private readonly listeners: ((dirty: Box[], what: What) => void)[] = [];
 
-  constructor(public seed: number, net?: Network, zones?: Zones | null, grown?: GrowthSave | null) {
+  constructor(public seed: number, net?: Network, zones?: Zones | null, grown?: GrowthSave | null, takings?: Takings) {
     this.terrain = new Terrain(seed);
     const starter = starterNetwork(this.terrain);
     const first = townBuildings(this.terrain, starter), razed = new Set(grown?.razed);
@@ -49,6 +50,7 @@ export class Game {
     this.traffic = new Traffic(this.net, this.buildings, this.gone, seed);
     this.traffic.base = weightOf(first) * 0.53;
     this.traffic.prime(130);
+    this.traffic.openTakings(takings);
     this.growth = new Growth(this, seed, grown ?? undefined);
   }
   get net(): Network { return this.history.value.net; }
@@ -147,12 +149,38 @@ export class Game {
     const base = this.baseFor(replace);
     let net = commit(base, plan);
     if (merge) for (const id of mergeable(base, plan, net)) net = setControl(net, id, { kind: 'merge' });
+    // A road that is moved keeps its toll, on its longest piece.
+    const toll = replace === undefined ? undefined : this.net.segs.get(replace)?.toll;
+    if (toll) {
+      const mine = [...net.segs.values()].filter((s) => !base.segs.has(s.id) && s.type === plan.draft.type).sort((a, b) => pathOf(b).length - pathOf(a).length)[0];
+      if (mine && pathOf(mine).length >= TOLL_ROOM) net = restyle(net, mine.id, { toll: { ...toll, at: 0.5 } });
+    }
     this.apply({ net });
   }
   /** Whether a planned road could merge at either end. */
   canMerge(plan: Plan, replace?: number): boolean { const base = this.baseFor(replace); return plan.ok && !!(plan.from || plan.to) && mergeable(base, plan, commit(base, plan)).length > 0; }
   demolish(ids: number[]): void { this.apply({ net: demolish(this.net, ids) }); }
   setBridge(id: number, bridge: BridgeStyle): void { this.apply({ net: restyle(this.net, id, { bridge }) }); }
+  /** Puts a toll on a road, changes it, or takes it off with null. False when the road has no open stretch long enough for a gate. */
+  setToll(id: number, toll: { fee: number; tag: boolean } | null): boolean {
+    const seg = this.net.segs.get(id);
+    if (!seg) return false;
+    if (!toll) { const { toll: _, ...rest } = seg; if (seg.toll) this.apply({ net: { ...this.net, segs: new Map(this.net.segs).set(id, rest) } }); return true; }
+    const at = seg.toll?.at ?? this.tollSpot(id);
+    if (at === null) return false;
+    this.apply({ net: restyle(this.net, id, { toll: { ...toll, at } }) });
+    return true;
+  }
+  /** The open place nearest the middle of a road, clear of tunnels, buildings and junctions. */
+  private tollSpot(id: number): number | null {
+    const seg = this.net.segs.get(id)!, p = pathOf(seg), l = this.traffic.graph.links.get(`${id}+`), iv = this.structures.get(id)!, w = halfWidth(seg.type) + 0.6;
+    if (!l || l.length < TOLL_ROOM) return null;
+    for (let d = 0; d < l.length / 2 - 26; d += 4) for (const s of [(l.s0 + l.s1) / 2 + d, (l.s0 + l.s1) / 2 - d]) {
+      const q = pathAt(p, s);
+      if ([-6, 0, 6].every((k) => kindAt(iv, s + k) !== 'tunnel') && !this.standing.hit(q.x, q.z, w - 0.5, q.y + 0.5, q.y + 8) && !this.space.hit(q.x, q.z, w, q.y + 2, q.y + 9, id)) return s / p.length;
+    }
+    return null;
+  }
   setControl(node: number, ctl: Control): void { this.apply({ net: setControl(this.net, node, ctl) }); }
   clearRoads(): void { this.apply({ net: { ...emptyNetwork(), nextId: this.net.nextId } }); }
   undo(): boolean { const b = this.history.value, ok = this.history.undo(); if (ok) this.changed(b); return ok; }

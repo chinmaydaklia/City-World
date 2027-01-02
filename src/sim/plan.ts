@@ -1,5 +1,6 @@
 import { blocks, canRest, groundOf, HEADROOM, openingFor, peakOf, restFor, restLevel, spanOver, valueOf, type Keep, type Meet } from './meet';
 import { armViews, mergeFit } from './junction';
+import { TOLL_ROOM } from './lanes';
 import { Arc, minRadius, pinEnds, subCurve, type Cubic, type P2 } from './curve';
 import {
   armsOf, buildPath, crossings, nearestOnPath, pathAt, pathOf, sampleYs,
@@ -447,10 +448,13 @@ export function commit(net: Network, plan: Plan): Network {
     const seg = net.segs.get(id)!, arc = new Arc(seg.c), len = arc.length;
     const at = [{ s: 0, node: nodes.get(seg.a)! }, ...list.sort((a, b) => a.s - b.s), { s: len, node: nodes.get(seg.b)! }];
     segs.delete(id);
+    // A toll stays on one piece: the one its gate stands on, or else the longest.
+    let gate = -1;
+    if (seg.toll) { const g = seg.toll.at * len, long = (i: number) => at[i]!.s - at[i - 1]!.s; for (let i = 1; i < at.length; i++) if (g >= at[i - 1]!.s && g <= at[i]!.s && long(i) >= TOLL_ROOM) gate = i; if (gate < 0) for (let i = 1; i < at.length; i++) if (long(i) >= TOLL_ROOM && (gate < 0 || long(i) > long(gate))) gate = i; }
     for (let i = 1; i < at.length; i++) {
-      const p = at[i - 1]!, q = at[i]!;
+      const p = at[i - 1]!, q = at[i]!, { toll, ...rest } = seg;
       const ys = pinYs(resample(seg.ys, p.s / len, q.s / len, q.s - p.s), p.node.y, q.node.y);
-      segs.set(next, { ...seg, id: next++, a: p.node.id, b: q.node.id, c: pinEnds(subCurve(seg.c, arc.tAt(p.s), arc.tAt(q.s)), p.node, q.node), ys });
+      segs.set(next, { ...rest, ...(toll && i === gate && { toll: { ...toll, at: Math.min(0.95, Math.max(0.05, (toll.at * len - p.s) / (q.s - p.s))) } }), id: next++, a: p.node.id, b: q.node.id, c: pinEnds(subCurve(seg.c, arc.tAt(p.s), arc.tAt(q.s)), p.node, q.node), ys });
     }
   }
   for (let i = 1; i < stops.length; i++) {

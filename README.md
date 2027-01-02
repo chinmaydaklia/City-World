@@ -2,9 +2,9 @@
 
 A transport game: draw roads, bridges and tunnels across a living city. See [DESIGN.md](DESIGN.md) for the whole idea and [LANDMARKS.md](LANDMARKS.md) for the landmarks to come.
 
-**Now:** Stage 2, "Traffic feels right". Vehicles choose routes, queue and obey junctions. Tap a junction to give it signals or a roundabout, tap a vehicle to see its trip. Roads has ready-made junctions, from a T-junction to a cloverleaf. Tap a built road in Explore to change its type, number of lanes, direction, curve or height. A road can also join another as a merging lane, with no junction.
+**Now:** Stage 2, "Traffic feels right". Vehicles choose routes, queue and obey junctions. Tap a junction to give it signals or a roundabout, tap a vehicle to see its trip. Roads has Intersections to place whole, from a T-junction to a cloverleaf. Tap a built road in Explore to change its type, number of lanes, direction, curve or height. A road can also join another as a merging lane, with no junction.
 
-**Stage 3 so far:** roads can go through buildings or over their roofs, and zones grow. Choose Zones, pick a kind and paint beside a road: buildings rise by themselves, and better connected land gets bigger ones. Tap a building to see what it lacks. Parking, money and buses come next.
+**Stage 3 so far:** roads can go through buildings or over their roofs, and zones grow. Choose Zones, pick a kind and paint beside a road: buildings rise by themselves, and better connected land gets bigger ones. Tap a building to see what it lacks. Tap a road to put a toll on it: drivers weigh the charge against the time it saves. Parking, money and buses come next.
 
 ## Play
 - **Web app:** `docs/` is the ready-built site. In GitHub: Settings, Pages, Deploy from a branch, then choose the branch and `/docs`. Open the link in Chrome on Android and choose "Add to Home screen"; it then works offline.

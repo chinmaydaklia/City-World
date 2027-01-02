@@ -1,5 +1,5 @@
 import { Places, type Place } from './demand';
-import { capAt, LaneGraph, lightFor, type Claim, type Cross, type Elem, type Lane, type Link, type Turn } from './lanes';
+import { capAt, LaneGraph, gateIn, lightFor, type Claim, type Cross, type Elem, type Lane, type Link, type Turn } from './lanes';
 import { nearestOnPath, pathOf, type Network } from './network';
 import { rng } from './terrain';
 import type { Building } from './town';
@@ -21,6 +21,13 @@ const KINDS = Object.keys(VEHICLES) as VehicleKind[];
 /** Trips started each minute at each traffic level. */
 export const LEVELS = { off: 0, quiet: 40, normal: 90, busy: 160, rush: 260 } as const;
 export type Level = keyof typeof LEVELS;
+/** Rupees collected at tolls: in all, and as road, rupees and vehicles. */
+export interface Takings { total: number; roads: [number, number, number][] }
+/** What each vehicle pays compared with a car. Bikes, autos and tractors go free. */
+export const TOLL_SHARE: Record<VehicleKind, number> = { bike: 0, auto: 0, car: 1, van: 1.5, bus: 3, truck: 3, tractor: 0 };
+/** Seconds a driver would spend to save one rupee, and seconds taken to pay at a booth. */
+const PER_RUPEE = 1;
+export const PAYING = 3;
 export const MAX_VEHICLES = 1500;
 
 export interface Vehicle {
@@ -42,6 +49,8 @@ export interface Vehicle {
   /** Seconds without moving, and seconds waiting to enter a junction. */
   still: number; wait: number;
   blocked: boolean; tick: number; gone: boolean; tried: number;
+  /** Seconds spent paying at the gate on this road. Infinity once let through. */
+  paid: number;
 }
 export type FailWhy = 'jam' | 'noway';
 export interface Failure { x: number; y: number; z: number; why: FailWhy; t: number; kind: VehicleKind }
@@ -194,6 +203,34 @@ export class Traffic {
     this.forget(v);
   }
 
+  // ---- Tolls ----
+  takings = 0;
+  readonly tolls = new Map<number, { rupees: number; count: number }>();
+  /** What a toll feels like in seconds. Some drivers mind it more than others; freight and buses share it among more. */
+  private tollTime(l: Link, v?: Vehicle): number {
+    const t = l.seg.toll;
+    if (!t || l.gate === null) return 0;
+    const share = v ? TOLL_SHARE[v.kind] : 1;
+    return (t.tag ? 2 : share ? 7 : 3) + t.fee * PER_RUPEE * (share > 1 ? share / 2 : share) * (v ? 0.5 + v.look : 1);
+  }
+  /** Slows for a toll gate `gap` metres ahead, and stops to pay where there are booths. */
+  private gate(v: Vehicle, gap: number, l: Link): number {
+    const stops = !l.seg.toll!.tag && TOLL_SHARE[v.kind] > 0 && v.paid !== Infinity;
+    if (stops) this.see(v, gap, 0, 0.3);
+    return Math.sqrt((l.seg.toll!.tag ? 8 : 4) ** 2 + 2 * 1.8 * Math.max(0, gap));
+  }
+  private pay(v: Vehicle, l: Link): void {
+    const r = l.seg.toll!.fee * TOLL_SHARE[v.kind];
+    v.paid = Infinity;
+    if (!r) return;
+    this.takings += r;
+    const t = this.tolls.get(l.seg.id) ?? { rupees: 0, count: 0 };
+    t.rupees += r; t.count++;
+    this.tolls.set(l.seg.id, t);
+  }
+  get takingsNow(): Takings { return { total: this.takings, roads: [...this.tolls].filter(([id]) => this.net.segs.get(id)?.toll).map(([id, t]) => [id, t.rupees, t.count]) }; }
+  openTakings(t: Takings | undefined): void { if (!t) return; this.takings = t.total; for (const [id, rupees, count] of t.roads) this.tolls.set(id, { rupees, count }); }
+
   // ---- Routes ----
   linkTime(l: Link): number { return l.length / (l.speed * Math.max(0.07, l.ease)); }
   /** Quickest way by present traffic. `from` itself is not included in the cost. */
@@ -211,7 +248,7 @@ export class Traffic {
       for (const n of from1.next) {
         const l = n.link;
         if (first && only && !only.has(l)) continue;
-        const g = g0 + n.cost + this.linkTime(l) * (big && l.seg.type === 'lane' ? 2.5 : 1);
+        const g = g0 + n.cost + this.linkTime(l) * (big && l.seg.type === 'lane' ? 2.5 : 1) + this.tollTime(l, v);
         if (l.mark === st && l.g <= g) continue;
         l.mark = st; l.g = g; l.prev = first ? null : from1; l.done = false;
         const c = this.graph.crosses.get(l.to)!;
@@ -245,7 +282,7 @@ export class Traffic {
       // Half the road, as places lie all along it.
       visit(l, f - (l === from ? 0 : this.linkTime(l) / 2));
       for (const n of l.next) {
-        const g = f + n.cost + this.linkTime(n.link);
+        const g = f + n.cost + this.linkTime(n.link) + this.tollTime(n.link);
         if (g > limit || (n.link.mark === st && n.link.g <= g)) continue;
         n.link.mark = st; n.link.g = g; n.link.done = false;
         let i = heap.push({ f: g, l: n.link }) - 1;
@@ -253,9 +290,9 @@ export class Traffic {
       }
     }
   }
-  private costOf(route: readonly Link[]): number {
+  private costOf(route: readonly Link[], v: Vehicle): number {
     let t = 0;
-    for (let i = 1; i < route.length; i++) t += (route[i - 1]!.next.find((n) => n.link === route[i])?.cost ?? 1e4) + this.linkTime(route[i]!);
+    for (let i = 1; i < route.length; i++) t += (route[i - 1]!.next.find((n) => n.link === route[i])?.cost ?? 1e4) + this.linkTime(route[i]!) + this.tollTime(route[i]!, v);
     return t;
   }
   /** Keeps going the same way unless the way is cut, or another is clearly quicker. */
@@ -272,7 +309,7 @@ export class Traffic {
     const whole = old.length > 0 && old[old.length - 1] === dest.link && old.every((l, i) => l.alive && this.graph.links.get(l.id) === l && (i === 0 || old[i - 1]!.next.some((n) => n.link === l))) && (old.length > 1 || s < dest.s);
     if (whole && !must) {
       const r = this.route(base.link, s, dest, v);
-      if (!r || r.cost > this.costOf(old) * slack - 4) return;
+      if (!r || r.cost > this.costOf(old, v) * slack - 4) return;
       v.route = [...head, ...r.links];
     } else if (whole) return;
     else {
@@ -403,6 +440,9 @@ export class Traffic {
   private lanes(v: Vehicle, lane: Lane, gap: number, lead: Vehicle | undefined): void {
     const all = lane.link.lanes, left = lane.stop - v.s, need = Math.max(11, v.v * 2.4);
     if (v.s < v.len + 1 || left < need + 3 || sliding(v)) return;
+    const gate = gateIn(lane);
+    // Nobody changes lanes between the booths.
+    if (gate !== null && v.s + need + 6 > gate && v.s - v.len - 8 < gate) return;
     const next = v.route[1], final = v.route.length === 1;
     const suits = (l: Lane) => (final ? l.index === 0 : !next || l.turns.some((t) => t.to.link === next));
     let to = -1;
@@ -454,6 +494,11 @@ export class Traffic {
     }
     for (const c of v.claims) if (v.odo - c.odo <= c.turn.length && c.odo - v.odo < 70) this.hold(v, c);
 
+    const ends = v.route.length === 1 ? this.places.byBuilding.get(v.to)?.s ?? 0 : Infinity, mine = here.kind === 'lane' ? gateIn(here) : null;
+    if (mine !== null && v.s < mine && ends > mine) {
+      v0 = Math.min(v0, this.gate(v, mine - v.s, link));
+      if (mine - v.s < 2.5 && v.v < 0.6 && v.paid !== Infinity) { v.paid += STEP; if (v.paid >= PAYING) this.pay(v, link); }
+    }
     let dist = here.length - v.s, open = !lead;
     // A follower may ask as well once everyone in front has been let through.
     const mayAsk = (t: Turn) => open || (lead !== undefined && lead.path[0] === t.from && lead.claims.some((c) => c.turn.from === t.from));
@@ -474,6 +519,7 @@ export class Traffic {
         if (l) { lead = l; gap = dist + l.s - l.len; open = false; this.see(v, gap, l.v); }
         if (e.kind === 'lane') for (const g of e.ghosts) this.see(v, dist + g.s - g.len, g.v);
       }
+      if (e.kind === 'lane') { const g = gateIn(e); if (g !== null && (v.route.length > 2 || v.route[v.route.length - 1] !== e.link || (this.places.byBuilding.get(v.to)?.s ?? 0) > g)) { const was = v.paid; v.paid = 0; v0 = Math.min(v0, this.gate(v, dist + g, e.link)); v.paid = was; } }
       dist += e.length;
     }
     if (v.route.length > 1 && here.kind === 'lane' && v.path.length === 1) {
@@ -491,6 +537,8 @@ export class Traffic {
     v.a = v.a * 0.7 + ((v1 - v.v) / STEP) * 0.3;
     v.v = v1;
     const move = v1 * STEP;
+    // Those who need not stop are charged as they pass.
+    if (mine !== null && v.s < mine && v.s + move >= mine && v.paid !== Infinity) this.pay(v, link);
     v.s += move; v.odo += move;
     v.slid += move;
     if (v.shadow && v.slid - v.len * 0.8 > v.slideLen * 0.7) { drop(v.shadow.ghosts, v); v.shadow = null; }
@@ -506,7 +554,7 @@ export class Traffic {
       v.path.shift();
       n.vehs.push(v);
       if (n.kind === 'turn') v.route.shift();
-      else { drop(n.coming, v); if (v.route.length > 2 && this.rand() < 0.3) this.redirect(v, false); }
+      else { v.paid = 0; drop(n.coming, v); if (v.route.length > 2 && this.rand() < 0.3) this.redirect(v, false); }
     }
     const c = v.claims[0];
     if (c && v.odo - c.odo - v.len > c.turn.length) { v.claims.shift(); drop(c.turn.at.claims, c); }
@@ -546,7 +594,7 @@ export class Traffic {
   }
   private make(kind: VehicleKind, from: number, to: number): Vehicle {
     const k = VEHICLES[kind], look = this.rand();
-    return { id: this.nextId++, kind, len: k.len, wid: k.wid, top: k.top * (0.92 + look * 0.16), acc: k.acc, look, s: 0, v: 0, a: 0, odo: 0, odo0: 0, path: [], trail: [], route: [], claims: [], slid: 99, slideLen: 0, slideFrom: 0, shadow: null, exit: 0, from, to, born: this.time, still: 0, wait: 0, blocked: false, tick: this.ticks, gone: false, tried: 0 };
+    return { id: this.nextId++, kind, len: k.len, wid: k.wid, top: k.top * (0.92 + look * 0.16), acc: k.acc, look, s: 0, v: 0, a: 0, odo: 0, odo0: 0, path: [], trail: [], route: [], claims: [], slid: 99, slideLen: 0, slideFrom: 0, shadow: null, exit: 0, from, to, born: this.time, still: 0, wait: 0, blocked: false, tick: this.ticks, gone: false, tried: 0, paid: 0 };
   }
   /** Mostly between homes and other places, and rather near than far. */
   private destination(from: { x: number; z: number }, home?: boolean): Place | undefined {

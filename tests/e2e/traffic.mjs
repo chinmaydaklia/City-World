@@ -50,9 +50,9 @@ export async function trafficSteps({ page, drag, ev, tap, look, step, shot, net,
     assert.ok(await ev(() => app.following)); await shot('12-vehicle');
     await ev(() => app.watch(null));
   });
-  await step('a ready-made roundabout is placed, moved, turned, built and undone', async () => {
+  await step('a roundabout from Intersections is placed, moved, turned, built and undone', async () => {
     await look(view);
-    await tap('Roads'); await tap('Ready-made');
+    await tap('Roads'); await tap('Intersections');
     await page.getByRole('button', { name: /^Roundabout\. / }).tap();
     const at = () => ev(() => [app.piece.x, app.piece.z, app.piece.rot]);
     const a = await at();
@@ -77,6 +77,19 @@ export async function trafficSteps({ page, drag, ev, tap, look, step, shot, net,
     await ev(() => app.view.settle()); await shot('16-edit');
     await tap('Undo'); assert.equal(await net(), saved);
     await tap('Close');
+  });
+  await step('a toll is added to a road, priced, and removed with undo', async () => {
+    await tap('Explore');
+    await ev(() => { const s = [...app.game.net.segs.values()].filter((q) => q.type.startsWith('avenue')).sort((a, b) => app.game.traffic.graph.links.get(`${b.id}+`).length - app.game.traffic.graph.links.get(`${a.id}+`).length)[0]; app.select([s]); });
+    await tap('Booths'); await tap('Higher toll'); await page.waitForTimeout(900);
+    const seen = await ev(() => { const s = app.selected[0], l = app.game.traffic.graph.links.get(`${s.id}+`).lanes[0], i = Math.round(l.n * s.toll.at) * 5, q = app.view.rig.project({ x: l.p[i], y: l.p[i + 1], z: l.p[i + 2] }); return [q.y, app.ui.clearHeight]; });
+    assert.ok(seen[0] > 0 && seen[0] < seen[1], `gate at ${seen}`);
+    assert.deepEqual(await ev(() => { const { fee, tag } = app.selected[0].toll; return [fee, tag]; }), [50, false]);
+    await ev(() => { const s = app.selected[0], l = app.game.traffic.graph.links.get(`${s.id}+`), p = l.lanes[0].p, i = Math.round((l.gate - l.s0) / l.length * l.lanes[0].n) * 5; app.view.rig.jump({ x: p[i], z: p[i + 2], dist: 90, yaw: 0.6, pitch: 0.5 }); app.view.settle(); app.showGate(s.id); });
+    await page.waitForTimeout(1500); await shot('16-toll');
+    await tap('Tag gate'); await shot('16-toll-tag');
+    for (let i = 0; i < 3; i++) await tap('Undo');
+    assert.equal(await net(), saved); await tap('Close');
   });
   await step('lanes are added to a built avenue, and a road merges without a junction', async () => {
     await tap('Explore');

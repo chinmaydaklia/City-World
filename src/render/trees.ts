@@ -90,7 +90,7 @@ export class Trees {
       if (p.minX > tx + TILE || p.maxX < tx || p.minZ > tz + TILE || p.maxZ < tz) continue;
       for (let s = 27, k = 0; s < p.length - 24; s += 12, k++) {
         const q = pathAt(p, s);
-        if (kindAt(iv, s) !== 'open') continue;
+        if (kindAt(iv, s) !== 'open' || (seg.toll && Math.abs(s - seg.toll.at * p.length) < 9)) continue;
         for (const o of [-halfWidth(seg.type) + 0.9, halfWidth(seg.type) - 0.9]) {
           const x = q.x - q.tz * o, z = q.z + q.tx * o;
           if (x >= tx && x < tx + TILE && z >= tz && z < tz + TILE && !space.hit(x, z, 0.2, q.y + 0.5, q.y + 7, seg.id) && !standing.hit(x, z, 0.8, q.y + 0.5, q.y + 7)) spots.push([x, q.y, z, 0.72 + ((k * 7) % 5) * 0.03, 0.4]);

@@ -2,7 +2,7 @@ import { Game } from './game';
 import { View, type Quality } from './render/view';
 import { makeSave, parseSave, SaveError } from './save/format';
 import { readSave, writeSave } from './save/store';
-import { nearestOnPath, pathOf, reverse, roadOf, type Segment } from './sim/network';
+import { pathAt, nearestOnPath, pathOf, reverse, roadOf, type Segment } from './sim/network';
 import { kindAt } from './sim/profile';
 import { halfWidth, type BridgeStyle, type RoadTypeId } from './sim/roadTypes';
 import { displaced, type Building } from './sim/town';
@@ -16,7 +16,7 @@ import { Space } from './sim/space';
 import { planPiece, type PiecePlan, type PieceSpec } from './sim/pieces';
 import { retype, type Plan } from './sim/plan';
 import { junctionOf, type Control, type Junction } from './sim/junction';
-import { LEVELS, STEP, type Level, type Pose3, type Vehicle } from './sim/traffic';
+import { LEVELS, STEP, type Level, type Pose3, type Takings, type Vehicle } from './sim/traffic';
 
 export type Mode = 'look' | 'road' | 'zone' | 'kill';
 /** Brush sizes, as metres from the middle to the edge. */
@@ -48,7 +48,7 @@ export class App {
   overlay = false;
   private behind = 0;
   private lastGoal = { x: 0, z: 0 };
-  /** Ready-made junctions: whether their list is showing, and the one being placed. */
+  /** Intersections to place whole: whether their list is showing, and the one being placed. */
   shelf = false;
   piece: PiecePlan | null = null;
   private hand: { x: number; z: number; turn: number } | null = null;
@@ -59,8 +59,8 @@ export class App {
   private saveTimer = 0;
   private canSave = true;
 
-  constructor(canvas: HTMLCanvasElement, start: { seed: number; name: string; net?: Game['net']; level?: Level; zones?: Zones | null; growth?: GrowthSave | null } | null) {
-    this.game = new Game(start?.seed ?? DEFAULT_SEED, start?.net, start?.zones, start?.growth);
+  constructor(canvas: HTMLCanvasElement, start: { seed: number; name: string; net?: Game['net']; level?: Level; zones?: Zones | null; growth?: GrowthSave | null; takings?: Takings } | null) {
+    this.game = new Game(start?.seed ?? DEFAULT_SEED, start?.net, start?.zones, start?.growth, start?.takings);
     if (start) { this.name = start.name; this.level = start.level ?? 'normal'; }
     this.view = new View(canvas, this.game);
     this.view.rig.instant = matchMedia('(prefers-reduced-motion: reduce)').matches;
@@ -105,7 +105,7 @@ export class App {
     this.ui.refresh();
   }
   redo(): void { this.dropPiece(); this.draw.cancel(); this.game.redo(); this.ui.refresh(); }
-  // ---- Ready-made junctions ----
+  // ---- Intersections ----
   setShelf(on: boolean): void { this.shelf = on; this.dropPiece(); this.draw.cancel(); this.ui.refresh(); }
   pickPiece(spec: PieceSpec): void {
     const g = this.view.rig.goal, size = spec.arms ? spec.arms.length * 3.6 : 1050;
@@ -259,6 +259,15 @@ export class App {
     if (this.piece) this.placePiece(); else this.ui.refresh();
   }
   restyle(id: number, b: BridgeStyle): void { this.game.setBridge(id, b); }
+  /** Puts a toll on the picked road, changes it, or takes it off. */
+  toll(id: number, t: { fee: number; tag: boolean } | null): void { if (!this.game.setToll(id, t)) this.ui.toast('No room for a toll gate here. It needs about 70 m of open road between junctions.', 5000); else if (t) this.showGate(id); }
+  /** Slides the map so that a toll gate is not hidden by the panel. */
+  private showGate(id: number): void {
+    const seg = this.game.net.segs.get(id)!, p = pathOf(seg), g = pathAt(p, seg.toll!.at * p.length), rig = this.view.rig, top = this.ui.clearHeight, now = rig.project(g);
+    if (now.front && now.x > 50 && now.x < innerWidth - 90 && now.y > 110 && now.y < top - 40) return;
+    const at = rig.ground((innerWidth - 40) / 2, Math.max(90, top * 0.6));
+    if (at) { rig.goal.x += g.x - at.x; rig.goal.z += g.z - at.z; }
+  }
   clearRoads(): void { this.setMode('look'); this.game.clearRoads(); }
   toggleFlat(): void { this.view.rig.setFlat(!this.view.rig.flat); this.ui.refresh(); }
   north(): void { const g = this.view.rig.goal; g.yaw = Math.round(g.yaw / (Math.PI * 2)) * Math.PI * 2; }
@@ -349,7 +358,7 @@ export class App {
   }
 
   // ---- Saving ----
-  private snapshot() { return makeSave(this.game.net, this.game.seed, this.name, this.level, this.game.zones, this.game.growth.save()); }
+  private snapshot() { return makeSave(this.game.net, this.game.seed, this.name, this.level, this.game.zones, this.game.growth.save(), this.game.traffic.takingsNow); }
   private queueSave(): void { clearTimeout(this.saveTimer); this.saveTimer = window.setTimeout(() => void this.saveNow(), 500); }
   async saveNow(): Promise<void> {
     clearTimeout(this.saveTimer);
@@ -372,7 +381,7 @@ export class App {
       const r = parseSave(JSON.parse(await f.text()));
       this.name = r.city.name || DEFAULT_NAME;
       this.level = r.city.traffic.level;
-      this.load(new Game(r.city.seed, r.network, r.zones, r.city.growth));
+      this.load(new Game(r.city.seed, r.network, r.zones, r.city.growth, r.city.takings));
       this.ui.toast('City opened');
     } catch (e) { this.ui.toast(e instanceof SaveError ? e.message : 'This file could not be read. Your city is unchanged.', 6000); }
   }
@@ -405,7 +414,7 @@ export async function startApp(canvas: HTMLCanvasElement): Promise<App> {
   let start: ConstructorParameters<typeof App>[1] = null, note = '';
   try {
     const r = await readSave();
-    if (r) start = { seed: r.city.seed, name: r.city.name, net: r.network, level: r.city.traffic.level, zones: r.zones, growth: r.city.growth };
+    if (r) start = { seed: r.city.seed, name: r.city.name, net: r.network, level: r.city.traffic.level, zones: r.zones, growth: r.city.growth, ...(r.city.takings && { takings: r.city.takings }) };
   } catch (e) { if (e instanceof SaveError) note = `${e.message} It has been set aside and a new city started.`; }
   const app = new App(canvas, start);
   try { const q = localStorage.getItem('quality'); if (q === 'low' || q === 'medium' || q === 'high') app.view.setQuality(q); } catch { /* storage may be off */ }

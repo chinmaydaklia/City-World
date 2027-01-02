@@ -4,6 +4,7 @@ import { Buildings } from './buildings';
 import { Rig, type Pose } from './camera';
 import { Flow } from './flow';
 import { Signals } from './signals';
+import { Tolls } from './tolls';
 import { Vehicles } from './vehicles';
 import type { Vehicle } from '../sim/traffic';
 import { Env, type TimeOfDay } from './env';
@@ -47,6 +48,7 @@ export class View {
   private readonly holes = new Holes();
   private readonly vehicles = new Vehicles();
   private readonly signals = new Signals();
+  private readonly tolls = new Tolls();
   readonly flow = new Flow();
   /** How far the simulation is into its next step, 0 to 1, and how fast it runs. */
   part = 1; running = 1;
@@ -62,7 +64,7 @@ export class View {
     this.renderer.shadowMap.autoUpdate = false;
     this.env = new Env(this.scene, this.renderer);
     this.rig = new Rig(game.terrain);
-    this.scene.add(this.rig.cam, this.vehicles.group, this.signals.mesh, this.flow.group);
+    this.scene.add(this.rig.cam, this.vehicles.group, this.signals.mesh, this.tolls.group, this.flow.group);
     this.load(game);
     this.setQuality('medium');
   }
@@ -150,6 +152,7 @@ export class View {
     const t = this.game.traffic, mpp = this.rig.metresPerPixel;
     this.vehicles.update(t, 1 - this.part, this.rig.cam, this.rig.dist, s.cars);
     this.signals.update(t.graph, this.rig.dist);
+    if (this.tolls.update(t, this.rig.dist, dt * Math.max(1, this.running))) this.lastShadow = '';
     this.flow.update(t, dt, this.rig.dist, mpp, this.running);
     this.flow.showRoute(t, this.watched, mpp);
     if (s.shadow) this.shadows();

@@ -104,7 +104,7 @@ export class Roads {
       const sunk = troughs.get(seg.id) ?? [];
       let below = '';
       if (sunk.length || iv.some((i) => i.kind === 'bridge')) for (const o of net.segs.values()) { if (o === seg) continue; const q = pathOf(o); if (q.minX < p.maxX + 20 && q.maxX > p.minX - 20 && q.minZ < p.maxZ + 20 && q.maxZ > p.minZ - 20) below += `${o.id}${structures.get(o.id)!.map((i) => i.kind[0]! + i.s0.toFixed(1)).join('')},`; }
-      const key = `${seg.id}|${seg.type}${seg.a}|${seg.bridge}|${trimA.toFixed(2)}|${trimB.toFixed(2)}|${busyA}${busyB}|${iv.map((i) => i.kind[0]! + i.s0.toFixed(1)).join()}|${below}|${sunk.map((r) => `${r.s0.toFixed(1)}-${r.s1.toFixed(1)}`).join()}`;
+      const key = `${seg.id}|${seg.type}${seg.a}${seg.toll ? `t${seg.toll.at.toFixed(3)}` : ''}|${seg.bridge}|${trimA.toFixed(2)}|${trimB.toFixed(2)}|${busyA}${busyB}|${iv.map((i) => i.kind[0]! + i.s0.toFixed(1)).join()}|${below}|${sunk.map((r) => `${r.s0.toFixed(1)}-${r.s1.toFixed(1)}`).join()}`;
       const m = p.pts[p.pts.length >> 1]!, key2 = `${key}|${this.crowd(p)}`;
       put(`s${seg.id}`, m.x, m.z, key2, () => segmentPart({ seg, iv, sunk, trimA, trimB, busyA, busyB, space, standing, terrain }));
     }

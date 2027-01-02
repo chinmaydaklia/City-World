@@ -2,7 +2,7 @@ import { emptyNetwork, type NetNode, type Network, type Segment } from '../sim/n
 import { ROAD_TYPES } from '../sim/roadTypes';
 import type { P2 } from '../sim/curve';
 import { MAX_GREEN, MIN_GREEN, type Control } from '../sim/junction';
-import { LEVELS, type Level } from '../sim/traffic';
+import { LEVELS, type Level, type Takings } from '../sim/traffic';
 import { validGrowth, type GrowthSave } from '../sim/growth';
 import { packZones, unpackZones, type Zones } from '../sim/zones';
 
@@ -19,6 +19,8 @@ export interface CitySave {
   gateways: Gateway[];
   /** How busy the roads are. Junction control is kept on the network's nodes. */
   traffic: { level: Level };
+  /** Rupees collected at tolls: in all, and for each road with the number of vehicles that paid. Left out until there are any. */
+  takings?: Takings;
   /** Painted land. Null, as in saves from before zones, stands for the zones a new city starts with. */
   zones: [number, string][] | null;
   /** Buildings grown so far. */
@@ -30,10 +32,10 @@ export function packNetwork(n: Network): CitySave['network'] {
   return { nextId: n.nextId, nodes: [...n.nodes.values()], segs: [...n.segs.values()] };
 }
 
-export function makeSave(net: Network, seed: number, name: string, level: Level = 'normal', zones: Zones | null = null, growth: GrowthSave | null = null, now = new Date()): Save {
+export function makeSave(net: Network, seed: number, name: string, level: Level = 'normal', zones: Zones | null = null, growth: GrowthSave | null = null, takings?: Takings, now = new Date()): Save {
   return {
     app: 'city-world', version: SAVE_VERSION, savedAt: now.toISOString(), mode: 'sandbox', activeCity: 1,
-    cities: [{ id: 1, name, origin: { x: 0, z: 0 }, seed, network: packNetwork(net), gateways: [], traffic: { level }, zones: zones && packZones(zones), growth }],
+    cities: [{ id: 1, name, origin: { x: 0, z: 0 }, seed, network: packNetwork(net), gateways: [], traffic: { level }, zones: zones && packZones(zones), growth, ...(takings?.total && { takings }) }],
   };
 }
 
@@ -75,11 +77,14 @@ export function parseSave(raw: unknown): { save: Save; city: CitySave; network: 
     if (!g || !num(g.id) || g.mode !== 'road' || !Object.hasOwn(ROAD_TYPES, g.type) || !nodes.has(g.a) || !nodes.has(g.b)
       || !Array.isArray(g.c) || g.c.length !== 4 || !g.c.every(pt) || !Array.isArray(g.ys) || g.ys.length < 2 || !g.ys.every(num)
       || !['auto', 'beam', 'arch', 'cable'].includes(g.bridge)
+      || (g.toll !== undefined && !(g.toll && num(g.toll.fee) && g.toll.fee > 0 && g.toll.fee <= 5000 && typeof g.toll.tag === 'boolean' && num(g.toll.at) && g.toll.at > 0 && g.toll.at < 1))
       || (g.keep !== undefined && !(Array.isArray(g.keep) && g.keep.every((k) => k && num(k.id) && ['through', 'roof'].includes(k.how))))) throw bad();
     segs.set(g.id, g);
     top = Math.max(top, g.id + 1);
   }
   const zones = city.zones === null ? null : unpackZones(city.zones);
   if ((city.zones !== null && !zones) || (city.growth !== null && !validGrowth(city.growth))) throw bad();
+  const got = city.takings;
+  if (got !== undefined && !(got && num(got.total) && got.total >= 0 && Array.isArray(got.roads) && got.roads.every((r) => Array.isArray(r) && r.length === 3 && r.every((v) => num(v) && v >= 0)))) throw bad();
   return { save, city, network: { nodes, segs, nextId: top }, zones };
 }

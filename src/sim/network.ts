@@ -6,6 +6,9 @@ import { kindOf, type BridgeStyle, type RoadTypeId } from './roadTypes';
 export interface NetNode extends P3 { readonly id: number; /** How traffic is controlled here, when the player has chosen. */ readonly ctl?: Control }
 
 /** Immutable. `mode` leaves room for rail, metro and other networks. */
+/** A charge for using a road. `fee` is what a car pays, in rupees; `tag` lets vehicles pay without stopping; `at` is how far along the gate stands, 0 to 1. */
+export interface Toll { readonly fee: number; readonly tag: boolean; readonly at: number }
+
 export interface Segment {
   readonly id: number;
   readonly mode: 'road';
@@ -18,6 +21,7 @@ export interface Segment {
   readonly bridge: BridgeStyle;
   /** Buildings this road passes through or rests on. */
   readonly keep?: readonly Keep[];
+  readonly toll?: Toll;
 }
 
 /** Never mutated after it is built, so undo can simply keep old ones. */
@@ -184,7 +188,7 @@ export function demolish(net: Network, ids: Iterable<number>): Network {
   return { nodes, segs, nextId: net.nextId };
 }
 
-export function restyle(net: Network, id: number, change: Partial<Pick<Segment, 'bridge'>>): Network {
+export function restyle(net: Network, id: number, change: Partial<Pick<Segment, 'bridge' | 'toll'>>): Network {
   const old = net.segs.get(id);
   if (!old) return net;
   return { ...net, segs: new Map(net.segs).set(id, { ...old, ...change }) };
@@ -193,7 +197,7 @@ export function restyle(net: Network, id: number, change: Partial<Pick<Segment, 
 /** Turns a one-way road round. */
 export function reverse(net: Network, ids: readonly number[]): Network {
   const segs = new Map(net.segs);
-  for (const id of ids) { const s = segs.get(id); if (s) segs.set(id, { ...s, a: s.b, b: s.a, c: [s.c[3], s.c[2], s.c[1], s.c[0]], ys: [...s.ys].reverse() }); }
+  for (const id of ids) { const s = segs.get(id); if (s) segs.set(id, { ...s, ...(s.toll && { toll: { ...s.toll, at: 1 - s.toll.at } }), a: s.b, b: s.a, c: [s.c[3], s.c[2], s.c[1], s.c[0]], ys: [...s.ys].reverse() }); }
   return { ...net, segs };
 }
 /** Whole road that a piece belongs to: follows the same kind straight on through junctions. */

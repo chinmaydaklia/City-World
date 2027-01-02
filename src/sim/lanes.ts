@@ -1,5 +1,5 @@
 import { banned, canTurn, controlOf, junctionOf, laneOffsets, mainPair, merges, phasesOf, ringReach, type ArmView, type Junction } from './junction';
-import { pathAt, pathOf, type Network, type Segment } from './network';
+import { pathAt, pathOf, type Network, type Segment, type Toll } from './network';
 import { ROAD_TYPES } from './roadTypes';
 import type { Vehicle } from './traffic';
 
@@ -50,13 +50,15 @@ export interface Zone { a0: number; a1: number; b0: number; b1: number; follow: 
 
 /** One direction of one road. */
 export interface Link {
-  readonly id: string; readonly seg: Segment; readonly fwd: boolean; readonly from: number; readonly to: number;
+  readonly id: string; /** Replaced when only its settings change, such as a toll. */ seg: Segment; readonly fwd: boolean; readonly from: number; readonly to: number;
   readonly lanes: Lane[]; readonly length: number; readonly speed: number;
   /** Distance along the road where the lanes begin and end. */
   readonly s0: number; readonly s1: number;
   /** Where one can go next, with the time a turn usually costs. */
   next: { link: Link; cost: number }[];
   alive: boolean;
+  /** Distance along the road, measured from its first end, where a toll gate stands. */
+  gate: number | null;
   /** Smoothed speed as a share of free speed, and vehicles now on it. */
   ease: number; count: number; sum: number;
   /** Scratch space for route finding. */
@@ -98,18 +100,23 @@ function track(xs: number[], ys: number[], zs: number[], spacing: number): Track
 }
 export const capAt = (t: Track, s: number): number => t.cap[Math.max(0, Math.min(t.n, Math.round(s / (t.step || 1))))]!;
 
-const links = new WeakMap<Segment, Map<string, Link>>();
+/** Shortest road between junctions that has room for a toll gate and a small queue, in metres. */
+export const TOLL_ROOM = 70;
+const gateAt = (toll: Toll | undefined, length: number, s0: number, s1: number): number | null => (!toll || s1 - s0 < 52 ? null : Math.min(s1 - 24, Math.max(s0 + 24, toll.at * length)));
+/** Distance along a lane to its toll gate, or null. */
+export const gateIn = (l: Lane): number | null => { const { gate, fwd, s0, s1, length } = l.link; return gate === null ? null : ((fwd ? gate - s0 : s1 - gate) / length) * l.length; };
+const links = new WeakMap<Segment['c'], Map<string, Link>>();
 function makeLink(seg: Segment, fwd: boolean, t0: number, t1: number): Link {
   // Kept while its road and both ends are unchanged, so traffic elsewhere is undisturbed by an edit.
-  let m = links.get(seg);
-  if (!m) links.set(seg, (m = new Map()));
-  const key = `${fwd}|${t0.toFixed(2)}|${t1.toFixed(2)}`, old = m.get(key);
-  if (old) return old;
+  let m = links.get(seg.c);
+  if (!m) links.set(seg.c, (m = new Map()));
+  const key = `${seg.id}|${seg.type}|${seg.a}|${seg.b}|${fwd}|${t0.toFixed(2)}|${t1.toFixed(2)}`, old = m.get(key);
+  if (old && old.seg.ys === seg.ys) { if (old.seg !== seg) { old.seg = seg; old.gate = gateAt(seg.toll, pathOf(seg).length, old.s0, old.s1); } return old; }
   const path = pathOf(seg), type = ROAD_TYPES[seg.type], L = path.length;
   const pts = [pathAt(path, t0), ...path.pts.filter((q) => q.s > t0 + 0.3 && q.s < L - t1 - 0.3), pathAt(path, L - t1)];
   if (!fwd) pts.reverse();
   const sg = fwd ? 1 : -1, lanes: Lane[] = [];
-  const link: Link = { id: `${seg.id}${fwd ? '+' : '-'}`, seg, fwd, from: fwd ? seg.a : seg.b, to: fwd ? seg.b : seg.a, lanes, length: L - t0 - t1, speed: type.speed / 3.6, s0: t0, s1: L - t1, next: [], alive: true, ease: 1, count: 0, sum: 0, mark: 0, g: 0, prev: null, done: false };
+  const link: Link = { id: `${seg.id}${fwd ? '+' : '-'}`, seg, fwd, from: fwd ? seg.a : seg.b, to: fwd ? seg.b : seg.a, lanes, length: L - t0 - t1, speed: type.speed / 3.6, s0: t0, s1: L - t1, next: [], alive: true, gate: gateAt(seg.toll, L, t0, L - t1), ease: 1, count: 0, sum: 0, mark: 0, g: 0, prev: null, done: false };
   laneOffsets(seg.type).forEach((off, index) => {
     const t = track(pts.map((q) => q.x - q.tz * sg * off), pts.map((q) => q.y), pts.map((q) => q.z + q.tx * sg * off), 2);
     lanes.push({ ...t, kind: 'lane', link, index, stop: Math.max(t.length * 0.45, t.length - 5.3), vehs: [], ghosts: [], coming: [], turns: [] });

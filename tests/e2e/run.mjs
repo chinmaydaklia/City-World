@@ -1,5 +1,6 @@
 // Plays Stages 1 and 2 with real touch events on a phone-sized screen.
 // Usage: node tests/e2e/run.mjs [url] [screenshot folder]. Without a URL it serves docs/.
+// PART=roads or PART=traffic runs one half, so that both can run side by side.
 import { createServer } from 'node:http';
 import { readFile } from 'node:fs/promises';
 import { createRequire } from 'node:module';
@@ -40,7 +41,9 @@ const ev = (f, a) => page.evaluate(f, a);
 const net = () => ev(() => JSON.stringify([...app.game.net.segs.values()]));
 const at = (p) => ev((q) => { const v = app.view.rig.project(q); return { x: v.x, y: v.y }; }, p);
 const look = (p) => ev((q) => { app.view.rig.jump(q); app.view.settle(); }, p);
-const step = async (name, f) => { const t = Date.now(); await f(); console.log(`ok  ${name} (${Date.now() - t} ms)`); };
+const only = process.env.PART;
+let group = 'roads';
+const step = async (name, f) => { if (only && only !== group) return; const t = Date.now(); await f(); console.log(`ok  ${name} (${Date.now() - t} ms)`); };
 // The last checks must see the drawn plan, not one from before the touch arrived.
 const settled = () => page.waitForTimeout(150);
 
@@ -173,7 +176,9 @@ try {
     if (shots) await page.screenshot({ path: `${shots}/9-edge.png` });
     await tap('Cancel');
   });
+  group = 'traffic';
   await trafficSteps({ page, drag, ev, tap, look, step, shot, net, view, J, saved });
+  group = 'roads';
   await step('export, new city, refuse a damaged file, import', async () => {
     const [d] = await Promise.all([page.waitForEvent('download'), ev(() => app.exportFile())]);
     const text = await readFile(await d.path(), 'utf8');
@@ -195,7 +200,7 @@ try {
     assert.equal(await net(), saved);
   });
   assert.deepEqual(errors, []);
-  console.log('All phone checks passed');
+  console.log(only ? `Phone checks passed: ${only}` : 'All phone checks passed');
 } catch (e) {
   await shot('fail');
   console.error(e.message, errors);

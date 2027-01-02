@@ -4,7 +4,7 @@ import { firstFrom, nextUp } from '../sim/growth';
 import { zoneAt, ZONE_NAMES, ZONES, type ZoneId } from '../sim/zones';
 import { ZONE_COLOURS } from '../render/zones';
 import { halfWidth, kindOf, ROAD_TYPES, widths, type BridgeStyle, type RoadType, type RoadTypeId } from '../sim/roadTypes';
-import { pathOf, roadOf } from '../sim/network';
+import { pathOf, roadOf, type Segment } from '../sim/network';
 import { COST_FACTOR } from '../sim/roadTypes';
 import type { HandleId } from '../tools/draw';
 import { canTurn, armName, armViews, controlOf, fitRing, greenOf, MAX_GREEN, mergeFit, merges, MIN_GREEN, phasesOf, type Control, type ControlKind } from '../sim/junction';
@@ -49,6 +49,8 @@ const I = {
 };
 const rupee = new Intl.NumberFormat('en-IN', { style: 'currency', currency: 'INR', notation: 'compact', maximumFractionDigits: 1 });
 export const money = (n: number) => rupee.format(n);
+/** Amounts a toll can be set to, in rupees. */
+const FEES = [10, 20, 30, 40, 50, 60, 80, 100, 150, 200, 300, 500];
 const metres = (n: number) => (n >= 1000 ? `${(n / 1000).toFixed(2)} km` : `${Math.round(n)} m`);
 const signed = (n: number) => `${n > 0.05 ? '+' : n < -0.05 ? '−' : ''}${Math.abs(n) >= 100 ? Math.abs(n).toFixed(0) : Math.abs(n).toFixed(1).replace(/\.0$/, '')} m`;
 
@@ -92,7 +94,7 @@ const KIND: Record<Building['kind'], string> = { house: 'House', shop: 'Shop', f
 const NEED: Record<Need, string> = { people: 'People', jobs: 'Work', shops: 'Shops', goods: 'Goods' };
 const rating = (v: number): string => (v < 0.3 ? 'Poor' : v < 0.5 ? 'Fair' : v < 0.72 ? 'Good' : 'Excellent');
 
-/** Small plan of a ready-made junction. */
+/** Small plan of an intersection. */
 function plan(p: PieceSpec): HTMLElement {
   const W = 60, H = 34, col = (t: RoadTypeId) => (t === 'highway' ? '#eebc4a' : t === 'ramp' ? '#8fd8cd' : '#dfe5e6'), wide = (t: RoadTypeId) => (t === 'highway' || t === 'avenue' ? 5 : t === 'ramp' ? 1.8 : 3.4);
   let m = '';
@@ -236,7 +238,7 @@ export class UI {
     this.flowBtn.setAttribute('aria-pressed', String(a.overlay));
     const jn = a.junction === null ? null : a.game.net.nodes.get(a.junction);
     const issue = p?.issues.find((i) => i.level === 'block') ?? p?.issues[0];
-    const key = JSON.stringify([a.mode, d.type, d.shape, d.snapping, d.merge, d.canMerge, d.active, d.sel, d.cross, d.bridge, d.midAuto, d.isBent, d.canBend, a.shelf, a.piece && [a.piece.spec.id, a.piece.why, a.piece.on, a.piece.roads.length, Math.round(a.piece.cost / 1e5)], p && [p.length.toFixed(0), p.cost.toFixed(0), p.minRadius.toFixed(0), p.maxSlope.toFixed(3), issue?.text, p.crossings.length, p.structure.some((i) => i.kind === 'bridge'), a.lost, p.meet, p.choices, p.met.map((m) => m.how)], sel.map((s) => s.id + s.bridge + s.type), jn && [jn.id, jn.ctl, this.fromArm, this.turnsOpen, a.arms(jn.id)?.arms.map((q) => q.arm.seg.id)], a.watched?.id, a.looked, a.looked !== null && a.game.building(a.looked)?.until, a.zone, a.brush, a.following, a.overlay, a.level]);
+    const key = JSON.stringify([a.mode, d.type, d.shape, d.snapping, d.merge, d.canMerge, d.active, d.sel, d.cross, d.bridge, d.midAuto, d.isBent, d.canBend, a.shelf, a.piece && [a.piece.spec.id, a.piece.why, a.piece.on, a.piece.roads.length, Math.round(a.piece.cost / 1e5)], p && [p.length.toFixed(0), p.cost.toFixed(0), p.minRadius.toFixed(0), p.maxSlope.toFixed(3), issue?.text, p.crossings.length, p.structure.some((i) => i.kind === 'bridge'), a.lost, p.meet, p.choices, p.met.map((m) => m.how)], sel.map((s) => [s.id, s.bridge, s.type, s.toll]), jn && [jn.id, jn.ctl, this.fromArm, this.turnsOpen, a.arms(jn.id)?.arms.map((q) => q.arm.seg.id)], a.watched?.id, a.looked, a.looked !== null && a.game.building(a.looked)?.until, a.zone, a.brush, a.following, a.overlay, a.level]);
     if (key === this.key) return;
     this.key = key;
     this.panel.hidden = false;
@@ -271,11 +273,11 @@ export class UI {
   private styleRow(): HTMLElement {
     const a = this.app, d = a.draw, way = (on: boolean, text: string, f: () => void) => h('button', { 'aria-pressed': on, click: () => { f(); this.refresh(); } }, text);
     return h('div', { class: 'row' }, h('div', { class: 'seg', role: 'group', 'aria-label': 'Drawing style' },
-      way(!a.shelf && d.shape === 'line', 'Line', () => { a.setShelf(false); d.shape = 'line'; }), way(!a.shelf && d.shape === 'free', 'Freehand', () => { a.setShelf(false); d.shape = 'free'; }), way(a.shelf, 'Ready-made', () => a.setShelf(true))),
+      way(!a.shelf && d.shape === 'line', 'Line', () => { a.setShelf(false); d.shape = 'line'; }), way(!a.shelf && d.shape === 'free', 'Freehand', () => { a.setShelf(false); d.shape = 'free'; }), way(a.shelf, 'Intersections', () => a.setShelf(true))),
       h('button', { class: 'chip', 'aria-pressed': d.snapping, click: () => a.setSnapping(!d.snapping) }, d.snapping ? 'Auto-join on' : 'Auto-join off'));
   }
   private shelfRows(): HTMLElement[] {
-    const a = this.app, p = a.piece, list = h('div', { class: 'types', role: 'group', 'aria-label': 'Ready-made junctions' }, ...PIECES.map((s) => h('button', { 'aria-pressed': p?.spec === s, 'aria-label': `${s.name}. ${s.hint}`, click: () => a.pickPiece(s) }, plan(s), s.name)));
+    const a = this.app, p = a.piece, list = h('div', { class: 'types', role: 'group', 'aria-label': 'Intersections' }, ...PIECES.map((s) => h('button', { 'aria-pressed': p?.spec === s, 'aria-label': `${s.name}. ${s.hint}`, click: () => a.pickPiece(s) }, plan(s), s.name)));
     const keep = this.panel.querySelector('.types')?.scrollLeft ?? 0;
     requestAnimationFrame(() => { list.scrollLeft = keep; });
     if (!p) return [list, this.styleRow(), h('div', { class: 'note' }, 'Choose one, then drag it into place. It fits itself to roads already there.')];
@@ -312,10 +314,22 @@ export class UI {
     const lost = n('clear');
     return `${kept ? `${kept}. ` : ''}${lost ? `Removes ${some(lost)}${kept && (p.meet === 'through' || p.meet === 'roof') ? (p.meet === 'roof' ? ' that cannot hold it' : ' too small for that') : ''}. Undo brings ${lost > 1 ? 'them' : 'it'} back.` : ''}`.trim();
   }
+  /** Toll on the picked road: kind of gate, what a car pays, and what it has earned. */
+  private tollRows(seg: Segment): HTMLElement[] {
+    const a = this.app, t = seg.toll, fee = t?.fee ?? 40, rows = [this.choices<'none' | 'booth' | 'tag'>('Toll', [['none', 'None'], ['booth', 'Booths'], ['tag', 'Tag gate']], t ? (t.tag ? 'tag' : 'booth') : 'none', (v) => { if (v !== 'none' || t) a.toll(seg.id, v === 'none' ? null : { fee, tag: v === 'tag' }); })];
+    if (!t) return rows;
+    const step = (k: 1 | -1) => a.toll(seg.id, { fee: FEES[Math.min(FEES.length - 1, Math.max(0, FEES.findIndex((f) => f >= fee) + k))]!, tag: t.tag }), got = h('div', { class: 'note' });
+    rows.push(h('div', { class: 'row phase' }, h('span', { class: 'label' }, 'A car pays'), h('button', { class: 'no', disabled: fee <= FEES[0]!, 'aria-label': 'Lower toll', click: () => step(-1) }, '−'), h('output', {}, money(fee)), h('button', { class: 'no', disabled: fee >= FEES[FEES.length - 1]!, 'aria-label': 'Higher toll', click: () => step(1) }, '+')), got);
+    this.live = () => {
+      const g = a.game.traffic.tolls.get(seg.id), n = g?.count ?? 0;
+      got.textContent = `${n ? `${n} paid ${money(g!.rupees)} here. All tolls so far: ${money(a.game.traffic.takings)}.` : 'Nobody has paid here yet.'} Buses and trucks pay 3 times as much. Bikes, autos and tractors go free.`;
+    };
+    return rows;
+  }
   private pickedRows(): HTMLElement[] {
     const a = this.app, s = a.selected, one = s.length === 1 ? s[0]! : null, len = s.reduce((n, x) => n + pathOf(x).length, 0);
     const cost = s.reduce((n, x) => n + (a.game.structures.get(x.id) ?? []).reduce((c, i) => c + (i.s1 - i.s0) * ROAD_TYPES[x.type].cost * COST_FACTOR[i.kind], 0), 0);
-    const rows: HTMLElement[] = [h('div', { class: 'row' }, h('h2', {}, one ? ROAD_TYPES[one.type].name : `${s.length} roads`), h('span', { class: 'note' }, `${metres(len)}${one ? `, ${ROAD_TYPES[one.type].speed} km/h` : ''}`))];
+    const rows: HTMLElement[] = [h('div', { class: 'row' }, h('h2', {}, one ? ROAD_TYPES[one.type].name : `${s.length} roads`), a.mode === 'look' && roadOf(a.game.net, s[0]!.id).length > s.length ? h('button', { class: 'chip', click: () => a.wholeRoad() }, 'Pick whole road') : null, h('span', { class: 'note' }, `${metres(len)}${one ? `, ${ROAD_TYPES[one.type].speed} km/h` : ''}`))];
     if (a.mode === 'look' && s.length) {
       const oneWay = s.every((x) => ROAD_TYPES[x.type].oneWay), types = h('div', { class: 'types small', role: 'group', 'aria-label': 'Change to' }, ...KINDS.map((t) => h('button', { 'aria-pressed': s.every((x) => kindOf(x.type) === t.id), 'aria-label': `Change to ${t.name}`, click: () => { if (!s.every((x) => kindOf(x.type) === t.id)) a.retype(t.id); } }, cut(t), t.name)));
       const keep = this.panel.querySelector('.types')?.scrollLeft ?? 0;
@@ -323,9 +337,10 @@ export class UI {
       rows.push(types);
       const more = this.laneRow(s.map((x) => x.type), (id) => a.retype(id));
       if (more) rows.push(more);
-      const extra = [roadOf(a.game.net, s[0]!.id).length > s.length ? h('button', { class: 'chip', click: () => a.wholeRoad() }, 'Pick whole road') : null, oneWay ? h('button', { class: 'chip', click: () => a.reverse() }, 'Flip direction') : null];
+      const extra = [oneWay ? h('button', { class: 'chip', click: () => a.reverse() }, 'Flip direction') : null];
       if (extra.some(Boolean)) rows.push(h('div', { class: 'row' }, ...extra));
       if (one && a.game.structures.get(one.id)?.some((i) => i.kind === 'bridge')) rows.push(this.choices<BridgeStyle>('Bridge', [['auto', 'Auto'], ['beam', 'Beam'], ['arch', 'Arch'], ['cable', 'Cable']], one.bridge, (b) => a.restyle(one.id, b)));
+      if (one) rows.push(...this.tollRows(one));
       rows.push(h('div', { class: 'row' }, h('button', { class: 'no', click: () => a.select([]) }, 'Close'), h('button', { class: 'no', click: () => a.demolishSelected() }, 'Demolish'), one ? h('button', { class: 'go', click: () => a.reshape(one) }, 'Move and curve') : null));
     } else rows.push(h('div', { class: 'note' }, `Refund ${money(cost * 0.75)}`), h('div', { class: 'row' }, h('button', { class: 'no', click: () => a.select([]) }, 'Cancel'), h('button', { class: 'kill', click: () => a.demolishSelected() }, 'Demolish')));
     return rows;

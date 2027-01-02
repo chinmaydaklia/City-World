@@ -139,7 +139,7 @@ export function segmentPart(inp: SegInput): Part {
     const two = t.lanes > 2, step = 36;
     let k = 0;
     for (let s = S0 + 9; s < S1 - 6; s += step / (two ? 1 : 1.3), k++) {
-      if (kindAt(iv, s) === 'tunnel') continue;
+      if (kindAt(iv, s) === 'tunnel' || (seg.toll && Math.abs(s - seg.toll.at * path.length) < 8)) continue;
       const p = pathAt(path, s);
       for (const side of two ? [-1, 1] : [k % 2 ? 1 : -1]) {
         const q = at(p, side * (t.footpath ? c + 0.6 : w + (kindAt(iv, s) === 'bridge' ? 0.1 : 0.4)), 0);

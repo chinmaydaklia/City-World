@@ -190,7 +190,7 @@ Technical note: generate buildings with an opening from code, as separate parts 
 - Types: footpath, cycle track, village mud road, lane, two-way street, one-way road, four-lane and six-lane avenue, boulevard with trees, ring road, highway, expressway, ghat road, coastal road, service road and ramp. A custom road lets the player set lanes, width, direction, median, footpaths, bus lane and speed limit.
 - Bridges: beam, arch, truss, suspension, cable-stayed, movable (opens for ships), double-deck road and rail, and footbridge. The game suggests a type for the span; the player can choose any.
 - Tunnels: cut-and-cover, bored, mountain and undersea, with a choice of entrance style.
-- Flyovers and interchanges: single flyover, stacked flyovers, loop ramp, cloverleaf, trumpet, spiral ramp and elevated roundabout. Ready-made interchanges can be placed whole and then reshaped by hand.
+- Flyovers and interchanges: single flyover, stacked flyovers, loop ramp, cloverleaf, trumpet, spiral ramp and elevated roundabout. Interchanges can be placed whole and then reshaped by hand.
 - Vehicles: bikes, autos, cars, vans, buses, trucks, tractors. Traffic drives on the left.
 - Junctions: give way, priority road, roundabout, traffic signals. The player can edit phases, green times and permitted turns.
 - Bus stops and player-drawn bus routes.
