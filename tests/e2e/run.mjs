@@ -50,6 +50,8 @@ const settled = () => page.waitForTimeout(150);
 try {
   await page.goto(url);
   await ready();
+  // The town stands still while roads are counted; a later step lets it grow.
+  await ev(() => app.setAuto(false));
   // The busiest four-way junction near the middle of the town.
   const J = await ev(() => {
     const n = app.game.net, c = new Map();
@@ -76,7 +78,7 @@ try {
     assert.deepEqual(await ev(() => app.draw.plan.issues.filter((i) => i.level === 'block').map((i) => i.text)), []);
     await page.getByRole('button', { name: /^Build/ }).tap();
   };
-  const before = await ev(() => app.game.net.segs.size);
+  const before = await ev(() => [...app.game.net.segs.values()].filter((s) => s.own).length);
   let t0;
   await step('a curved flyover over a junction, by touch', async () => {
     t0 = Date.now();
@@ -91,13 +93,13 @@ try {
     const tops = await ev((j) => { const near = []; for (const s of app.game.net.segs.values()) { const ys = s.ys, n = ys.length - 1; for (let i = 0; i <= n; i++) { const t = i / n, u = 1 - t, x = u*u*u*s.c[0].x+3*u*u*t*s.c[1].x+3*u*t*t*s.c[2].x+t*t*t*s.c[3].x, z = u*u*u*s.c[0].z+3*u*u*t*s.c[1].z+3*u*t*t*s.c[2].z+t*t*t*s.c[3].z; if (Math.hypot(x - j.x, z - j.z) < 45) near.push(Math.round(ys[i] - j.y)); } } return near; }, J);
     const levels = [tops.some((y) => y < 1), tops.some((y) => y > 4 && y < 9.5), tops.some((y) => y > 10)];
     assert.deepEqual(levels, [true, true, true], tops.join());
-    assert.equal(await ev(() => app.game.net.segs.size), before + 2);
+    assert.equal(await ev(() => [...app.game.net.segs.values()].filter((s) => s.own).length), before + 2);
   });
   await ev(() => { app.setMode('look'); app.view.rig.jump({ dist: 330, pitch: 0.42, yaw: 0.5 }); app.view.settle(); });
   await shot('5-stacked');
   await step('undo and redo', async () => {
     const now = await net();
-    await tap('Undo'); assert.equal(await ev(() => app.game.net.segs.size), before + 1);
+    await tap('Undo'); assert.equal(await ev(() => [...app.game.net.segs.values()].filter((s) => s.own).length), before + 1);
     await tap('Redo'); assert.equal(await net(), now);
   });
   await step('typed height with no limit', async () => {
@@ -151,14 +153,14 @@ try {
     await tap('Cancel'); await tap('Line');
   });
   await step('reshape a built road in one undo step', async () => {
-    await ev(() => { app.select([[...app.game.net.segs.values()].at(-1)]); app.reshape(app.selected[0]); });
+    await ev(() => { app.select([[...app.game.net.segs.values()].filter((s) => s.own).at(-1)]); app.reshape(app.selected[0]); });
     await tap('One curve');
     const m = await ev(() => app.view.rig.project(app.draw.handle('m')));
     await drag(m, { x: m.x - 20, y: m.y + 14 });
     await settled();
     assert.deepEqual(await ev(() => app.draw.plan.issues.filter((i) => i.level === 'block').map((i) => i.text)), []);
     await page.getByRole('button', { name: 'Rebuild road' }).tap();
-    assert.equal(await ev(() => app.game.net.segs.size), before + 2);
+    assert.equal(await ev(() => [...app.game.net.segs.values()].filter((s) => s.own).length), before + 2);
     assert.notEqual(await net(), saved);
     await tap('Undo');
     assert.equal(await net(), saved);

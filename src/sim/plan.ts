@@ -36,7 +36,7 @@ export interface Draft {
   meet?: Meet;
 }
 
-export type IssueCode = 'short' | 'bounds' | 'radius' | 'steep' | 'angle' | 'clearance' | 'overlap' | 'self' | 'close' | 'arms' | 'water' | 'hung';
+export type IssueCode = 'short' | 'bounds' | 'radius' | 'steep' | 'angle' | 'clearance' | 'overlap' | 'self' | 'close' | 'arms' | 'water' | 'hung' | 'yields';
 export interface Issue { level: 'block' | 'warn'; code: IssueCode; text: string; s0?: number; s1?: number }
 
 type Target = { node: number } | { seg: number; s: number };
@@ -56,6 +56,8 @@ export interface Plan {
   joints: number[];
   /** Buildings the road affects, what happens to each, and the choices that would work for at least one. */
   met: Met[]; meet: Meet; choices: Meet[];
+  /** Back lanes that are taken out because the road could not be built with them there. */
+  yields?: readonly number[];
 }
 export interface Met { building: Building; how: Meet }
 
@@ -415,8 +417,8 @@ function pinYs(ys: number[], a: number, b: number): number[] {
   return ys.map((y, i) => y + da + ((db - da) * i) / n);
 }
 
-/** Builds a plan into a new network. `own` marks the road as the player's. The plan must be ok and made against this same network. */
-export function commit(net: Network, plan: Plan, own = false): Network {
+/** Builds a plan into a new network. `by` marks who built the road: the player, or the town itself. The plan must be ok and made against this same network. */
+export function commit(net: Network, plan: Plan, by?: 'own' | 'auto'): Network {
   if (!plan.ok) throw new Error('Cannot build a plan that has blocking issues');
   const nodes = new Map(net.nodes), segs = new Map(net.segs);
   let next = net.nextId;
@@ -466,7 +468,7 @@ export function commit(net: Network, plan: Plan, own = false): Network {
     const n = Math.max(2, Math.ceil((q.s - p.s) / 6));
     const ys = Array.from({ length: n + 1 }, (_, j) => chainAt(path, p.s + ((q.s - p.s) * j) / n).y);
     segs.set(next, {
-      id: next++, mode: 'road', type: draft.type, bridge: draft.bridge, a: p.node.id, b: q.node.id, ...(keep.length && { keep }), ...(own && { own: true as const }),
+      id: next++, mode: 'road', type: draft.type, bridge: draft.bridge, a: p.node.id, b: q.node.id, ...(keep.length && { keep }), ...(by && { [by]: true as const }),
       c: pinEnds(sub, p.node, q.node), ys: pinYs(ys, p.node.y, q.node.y),
     });
   }

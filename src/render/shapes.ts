@@ -36,6 +36,18 @@ export const you = (w: number, d: number, a: number, b: number): Poly => poly([[
 /** Flat block with a shallow recess down the middle of the front. */
 export const notch = (w: number, d: number, nw: number, nd: number): Poly => poly([[-w / 2, -d / 2], [w / 2, -d / 2], [w / 2, d / 2], [nw / 2, d / 2], [nw / 2, d / 2 - nd], [-nw / 2, d / 2 - nd], [-nw / 2, d / 2], [-w / 2, d / 2]]);
 
+/** Outline with its corners rounded off. */
+export function soften(q: Poly, r: number, n = 4): Poly {
+  const { p } = q, out: Pt[] = [];
+  p.forEach((b, i) => {
+    const a = p[(i + p.length - 1) % p.length]!, c = p[(i + 1) % p.length]!, l1 = Math.hypot(a[0] - b[0], a[1] - b[1]) || 1, l2 = Math.hypot(c[0] - b[0], c[1] - b[1]) || 1, k = Math.min(r, l1 * 0.42, l2 * 0.42);
+    const s: Pt = [b[0] + ((a[0] - b[0]) / l1) * k, b[1] + ((a[1] - b[1]) / l1) * k], e: Pt = [b[0] + ((c[0] - b[0]) / l2) * k, b[1] + ((c[1] - b[1]) / l2) * k];
+    for (let j = 0; j <= n; j++) { const t = j / n, u = 1 - t; out.push([u * u * s[0] + 2 * u * t * b[0] + t * t * e[0], u * u * s[1] + 2 * u * t * b[1] + t * t * e[1]]); }
+  });
+  return { p: out, soft: true };
+}
+/** Outline shrunk towards its middle. */
+export const shrink = (q: Poly, k: number): Poly => ({ ...q, p: q.p.map(([x, z]): Pt => [x * k, z * k]) });
 export const turn = (q: Poly, a: number, k = 1): Poly => ({ ...q, p: q.p.map(([x, z]): Pt => [(x * Math.cos(a) - z * Math.sin(a)) * k, (x * Math.sin(a) + z * Math.cos(a)) * k]) });
 /** Grows (or shrinks) an outline evenly. */
 export function grow(q: Poly, e: number): Poly {

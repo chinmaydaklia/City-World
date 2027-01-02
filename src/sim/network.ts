@@ -24,6 +24,8 @@ export interface Segment {
   readonly toll?: Toll;
   /** Built by the player, rather than there from the start. */
   readonly own?: true;
+  /** A back lane the town opened for itself. */
+  readonly auto?: true;
 }
 
 /** Never mutated after it is built, so undo can simply keep old ones. */

@@ -3,7 +3,7 @@ import { halfWidth, ROAD_TYPES } from '../sim/roadTypes';
 import { pathAt, pathOf } from '../sim/network';
 import { kindAt } from '../sim/profile';
 import { noise, rng } from '../sim/terrain';
-import { urbanAt, woodAt } from '../sim/town';
+import { circlesOf, urbanAt, woodAt } from '../sim/town';
 import { zoneAt } from '../sim/zones';
 import { Space } from '../sim/space';
 import type { Box, Game } from '../game';
@@ -62,7 +62,7 @@ export class Trees {
     this.mat = m;
     this.settle();
   }
-  private settle(): void { this.built = new Space(); for (const b of this.game.buildings) this.built.add({ owner: b.id, x: b.x, z: b.z, r: Math.hypot(b.w, b.d) / 2, y0: 0, y1: 1 }); }
+  private settle(): void { this.built = new Space(); for (const b of this.game.buildings) if (b.plan) for (const c of circlesOf(b)) this.built.add({ owner: b.id, ...c, r: c.r + 1.5, y0: 0, y1: 1 }); else this.built.add({ owner: b.id, x: b.x, z: b.z, r: Math.hypot(b.w, b.d) / 2, y0: 0, y1: 1 }); }
   /** `grown` when buildings have come or gone. */
   sync(dirty: Box[], grown = false): void {
     if (grown) this.settle();

@@ -24,6 +24,8 @@ export interface CitySave {
   takings?: Takings;
   /** The books of a challenge city. Left out until it has any. */
   money?: MoneySave;
+  /** False when the town does not grow by itself. */
+  auto?: boolean;
   /** Painted land. Null, as in saves from before zones, stands for the zones a new city starts with. */
   zones: [number, string][] | null;
   /** Buildings grown so far. */
@@ -35,10 +37,10 @@ export function packNetwork(n: Network): CitySave['network'] {
   return { nextId: n.nextId, nodes: [...n.nodes.values()], segs: [...n.segs.values()] };
 }
 
-export function makeSave(net: Network, seed: number, name: string, level: Level = 'normal', zones: Zones | null = null, growth: GrowthSave | null = null, takings?: Takings, money?: { on: boolean; books: MoneySave | null }, now = new Date()): Save {
+export function makeSave(net: Network, seed: number, name: string, level: Level = 'normal', zones: Zones | null = null, growth: GrowthSave | null = null, takings?: Takings, money?: { on: boolean; books: MoneySave | null }, auto = true, now = new Date()): Save {
   return {
     app: 'city-world', version: SAVE_VERSION, savedAt: now.toISOString(), mode: money?.on ? 'challenge' : 'sandbox', activeCity: 1,
-    cities: [{ id: 1, name, origin: { x: 0, z: 0 }, seed, network: packNetwork(net), gateways: [], traffic: { level }, zones: zones && packZones(zones), growth, ...(takings?.total && { takings }), ...(money?.books && { money: money.books }) }],
+    cities: [{ id: 1, name, origin: { x: 0, z: 0 }, seed, network: packNetwork(net), gateways: [], traffic: { level }, zones: zones && packZones(zones), growth, ...(takings?.total && { takings }), ...(money?.books && { money: money.books }), ...(!auto && { auto }) }],
   };
 }
 
@@ -81,7 +83,7 @@ export function parseSave(raw: unknown): { save: Save; city: CitySave; network: 
       || !Array.isArray(g.c) || g.c.length !== 4 || !g.c.every(pt) || !Array.isArray(g.ys) || g.ys.length < 2 || !g.ys.every(num)
       || !['auto', 'beam', 'arch', 'cable'].includes(g.bridge)
       || (g.toll !== undefined && !(g.toll && num(g.toll.fee) && g.toll.fee > 0 && g.toll.fee <= 5000 && typeof g.toll.tag === 'boolean' && num(g.toll.at) && g.toll.at > 0 && g.toll.at < 1))
-      || (g.own !== undefined && g.own !== true)
+      || (g.own !== undefined && g.own !== true) || (g.auto !== undefined && g.auto !== true)
       || (g.keep !== undefined && !(Array.isArray(g.keep) && g.keep.every((k) => k && num(k.id) && ['through', 'roof'].includes(k.how))))) throw bad();
     segs.set(g.id, g);
     top = Math.max(top, g.id + 1);

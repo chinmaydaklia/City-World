@@ -62,8 +62,10 @@ export class App {
   private saveTimer = 0;
   private canSave = true;
 
-  constructor(canvas: HTMLCanvasElement, start: { seed: number; name: string; net?: Game['net']; level?: Level; zones?: Zones | null; growth?: GrowthSave | null; takings?: Takings; mode?: 'sandbox' | 'challenge'; money?: MoneySave } | null) {
+  constructor(canvas: HTMLCanvasElement, start: { seed: number; name: string; net?: Game['net']; level?: Level; zones?: Zones | null; growth?: GrowthSave | null; takings?: Takings; mode?: 'sandbox' | 'challenge'; money?: MoneySave; auto?: boolean } | null) {
     this.game = new Game(start?.seed ?? DEFAULT_SEED, start?.net, start?.zones, start?.growth, start?.takings, start?.mode, start?.money);
+    this.game.growth.auto = start?.auto ?? true;
+    if (!start) this.game.openTown();
     if (start) { this.name = start.name; this.level = start.level ?? 'normal'; }
     this.view = new View(canvas, this.game);
     this.view.rig.instant = matchMedia('(prefers-reduced-motion: reduce)').matches;
@@ -79,6 +81,7 @@ export class App {
   private wire(): void {
     const g = this.game;
     g.traffic.rate = LEVELS[this.level];
+    g.mayOpen = () => (this.mode === 'look' || this.mode === 'zone') && !this.selected.length && this.junction === null;
     g.onGoals = (won) => { for (const w of won) this.ui.toast(`Goal reached: ${w.name}. The city gets ${money(w.prize)}.`, 6000); this.ui.refresh(); this.queueSave(); };
     g.onChange((_, what) => {
       if (this.game !== g) return;
@@ -156,6 +159,8 @@ export class App {
   /** Whether the budget panel is open. */
   budget = false;
   showBudget(on: boolean): void { this.setMode('look'); this.budget = on; this.ui.refresh(); }
+  /** Whether the town grows by itself. */
+  setAuto(on: boolean): void { this.game.growth.auto = on; this.ui.refresh(); void this.saveNow(); }
   setChallenge(on: boolean): void { this.game.money.on = on; this.budget = on && this.mode === 'look'; this.ui.refresh(); void this.saveNow(); }
   private broke(): void { this.ui.toast('The city cannot pay for this yet. Tap the money at the top to see what it earns.', 5000); }
   select(s: Segment[]): void { this.selected = s; this.looked = null; if (s.length) { this.junction = null; this.watch(null); } this.view.preview.picked(s, this.mode === 'kill'); this.ui.refresh(); }
@@ -182,6 +187,8 @@ export class App {
         const u = (lo - a) / v, w = (hi - a) / v;
         t0 = Math.max(t0, Math.min(u, w)); t1 = Math.min(t1, Math.max(u, w));
       }
+      // A shaped building is only as wide as its walls.
+      if (b.plan) { const ox = x * c - z * s, oz = x * s + z * c, dx = d.x * c - d.z * s, dz = d.x * s + d.z * c; b.plan.forEach((p, i) => { const q = b.plan![(i + 1) % b.plan!.length]!, k = Math.sign(q[1] * p[0] - p[1] * q[0]) || 1, nx = -(q[1] - p[1]) * k, nz = (q[0] - p[0]) * k, a = (ox - p[0]) * nx + (oz - p[1]) * nz, v = dx * nx + dz * nz; if (Math.abs(v) < 1e-9) { if (a < 0) t1 = -1; } else if (v > 0) t0 = Math.max(t0, -a / v); else t1 = Math.min(t1, -a / v); }); }
       if (t0 < t1) { best = t0; out = b; }
     }
     return out;
@@ -370,7 +377,7 @@ export class App {
   }
 
   // ---- Saving ----
-  private snapshot() { return makeSave(this.game.net, this.game.seed, this.name, this.level, this.game.zones, this.game.growth.save(), this.game.traffic.takingsNow, { on: this.game.money.on, books: this.game.books }); }
+  private snapshot() { return makeSave(this.game.net, this.game.seed, this.name, this.level, this.game.zones, this.game.growth.save(), this.game.traffic.takingsNow, { on: this.game.money.on, books: this.game.books }, this.game.growth.auto); }
   private queueSave(): void { clearTimeout(this.saveTimer); this.saveTimer = window.setTimeout(() => void this.saveNow(), 500); }
   async saveNow(): Promise<void> {
     clearTimeout(this.saveTimer);
@@ -393,12 +400,13 @@ export class App {
       const r = parseSave(JSON.parse(await f.text()));
       this.name = r.city.name || DEFAULT_NAME;
       this.level = r.city.traffic.level;
-      this.load(new Game(r.city.seed, r.network, r.zones, r.city.growth, r.city.takings, r.save.mode, r.city.money));
+      this.load(new Game(r.city.seed, r.network, r.zones, r.city.growth, r.city.takings, r.save.mode, r.city.money), r.city.auto ?? true);
       this.ui.toast('City opened');
     } catch (e) { this.ui.toast(e instanceof SaveError ? e.message : 'This file could not be read. Your city is unchanged.', 6000); }
   }
-  newCity(): void { this.name = DEFAULT_NAME; this.load(new Game(DEFAULT_SEED, undefined, undefined, undefined, undefined, this.game.money.on ? 'challenge' : 'sandbox')); }
-  private load(g: Game): void {
+  newCity(): void { this.name = DEFAULT_NAME; this.load(new Game(DEFAULT_SEED, undefined, undefined, undefined, undefined, this.game.money.on ? 'challenge' : 'sandbox').openTown()); }
+  private load(g: Game, auto = true): void {
+    g.growth.auto = auto;
     this.setMode('look');
     this.game = g;
     this.view.load(g);
@@ -426,7 +434,7 @@ export async function startApp(canvas: HTMLCanvasElement): Promise<App> {
   let start: ConstructorParameters<typeof App>[1] = null, note = '';
   try {
     const r = await readSave();
-    if (r) start = { seed: r.city.seed, name: r.city.name, net: r.network, level: r.city.traffic.level, zones: r.zones, growth: r.city.growth, ...(r.city.takings && { takings: r.city.takings }), mode: r.save.mode, ...(r.city.money && { money: r.city.money }) };
+    if (r) start = { seed: r.city.seed, name: r.city.name, net: r.network, level: r.city.traffic.level, zones: r.zones, growth: r.city.growth, ...(r.city.takings && { takings: r.city.takings }), mode: r.save.mode, ...(r.city.money && { money: r.city.money }), auto: r.city.auto ?? true };
   } catch (e) { if (e instanceof SaveError) note = `${e.message} It has been set aside and a new city started.`; }
   const app = new App(canvas, start);
   try { const q = localStorage.getItem('quality'); if (q === 'low' || q === 'medium' || q === 'high') app.view.setQuality(q); } catch { /* storage may be off */ }

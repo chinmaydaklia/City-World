@@ -216,6 +216,8 @@ export class UI {
       name,
       this.choices<'sandbox' | 'challenge'>('Play', [['sandbox', 'Sandbox'], ['challenge', 'Challenge']], a.game.money.on ? 'challenge' : 'sandbox', (v) => { a.setChallenge(v === 'challenge'); this.openMenu(); }),
       h('div', { class: 'note' }, a.game.money.on ? 'The city has a budget: roads cost money, and trips, taxes and tolls bring it in. Goals pay a prize.' : 'Everything is free. Costs are shown only so you know them.'),
+      this.choices<'on' | 'off'>('Town growth', [['on', 'By itself'], ['off', 'Only zones']], a.game.growth.auto ? 'on' : 'off', (v) => { a.setAuto(v === 'on'); this.openMenu(); }),
+      h('div', { class: 'note' }, a.game.growth.auto ? 'The town fills its gaps, spreads along good roads, and opens small lanes to buildings that have none. Sometimes one building makes way for a lane.' : 'Buildings rise only where you paint a zone.'),
       h('div', { class: 'row' }, h('span', { class: 'label' }, 'Picture quality'), h('div', { class: 'seg' }, quality('low', 'Low'), quality('medium', 'Medium'), quality('high', 'High'))),
       h('button', { class: 'chip', 'aria-pressed': a.showFps, click: () => { a.showFps = !a.showFps; close(); } }, a.showFps ? 'Hide frame rate' : 'Show frame rate'),
       h('button', { class: 'chip', click: () => { close(); a.exportFile(); } }, 'Save a copy to a file'),
@@ -409,10 +411,10 @@ export class UI {
       h('div', { class: 'note' }, a.zone ? `${ZONE_HINT[a.zone]}. Paint beside a road.` : 'Paint to clear zones. Buildings already there stay.')];
   }
   private buildingRows(b: Building): HTMLElement[] {
-    const a = this.app, g = a.game, o = offerOf(b), zone = zoneAt(g.zones, b.x, b.z), state = h('span', { class: 'note' }), why = h('div', { class: 'note' }), cells = h('div', { class: 'stats' });
+    const a = this.app, g = a.game, o = offerOf(b), zone = g.growth.zone(b.x, b.z), painted = zoneAt(g.zones, b.x, b.z), state = h('span', { class: 'note' }), why = h('div', { class: 'note' }), cells = h('div', { class: 'stats' });
     const has = [o.people ? `Home to ${o.people} people` : '', o.jobs ? `${o.people ? 'work' : 'Work'} for ${o.jobs}` : ''].filter(Boolean).join(', ');
     this.live = () => {
-      state.textContent = b.until === undefined ? (zone ? `${ZONE_NAMES[zone]} zone` : '') : `Being built, ${Math.round(Math.min(1, (g.now - b.from!) / (b.until - b.from!)) * 100)}%`;
+      state.textContent = b.until === undefined ? (painted ? `${ZONE_NAMES[painted]} zone` : zone ? 'Grows by itself' : '') : `Being built, ${Math.round(Math.min(1, (g.now - b.from!) / (b.until - b.from!)) * 100)}%`;
       const at = g.traffic.places.byBuilding.get(b.id);
       if (!at) { why.textContent = b.until === undefined ? 'No road reaches this building, so nobody can come or go.' : 'Trips begin once it is finished.'; cells.replaceChildren(); return; }
       const z = zone ?? ({ house: 'homes', flats: 'homes', shop: 'shops', office: 'shops', tower: 'core', shed: 'works', barn: 'farm' } as const)[b.kind], { score, lacks, reach } = g.growth.access.score(at.link, at.s / at.link.lanes[0]!.length, z);

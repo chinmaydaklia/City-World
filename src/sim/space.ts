@@ -34,6 +34,13 @@ export class Space {
     return out;
   }
 
+  /** Everything meeting a cylinder. */
+  around(x: number, z: number, r: number, y0: number, y1: number): Reservation[] {
+    const out: Reservation[] = [];
+    this.hit(x, z, r, y0, y1, undefined, (e) => { out.push(e); return false; });
+    return out;
+  }
+
   /** The first reservation meeting a cylinder, or undefined when the space is free. */
   hit(x: number, z: number, r: number, y0: number, y1: number, ignore?: number, only?: (e: Reservation) => boolean): Reservation | undefined {
     const R = r + this.maxR;

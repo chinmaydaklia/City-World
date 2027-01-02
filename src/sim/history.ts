@@ -12,6 +12,8 @@ export class History<T> {
     this.cur = v;
     this.future = [];
   }
+  /** Changes the present without a step of its own. */
+  amend(v: T): void { this.cur = v; }
   undo(): boolean {
     if (!this.past.length) return false;
     this.future.push(this.cur);

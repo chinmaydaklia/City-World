@@ -185,7 +185,7 @@ export class DrawTool {
     this.sel = 'm';
     this.update();
     // A road that passed over or under others is meant to go on doing so.
-    const p = this.plan as Plan | null, gaps = p ? p.crossings.map((x) => chainAt(p.path, x.s).y - x.y) : [];
+    const p = this.plan as Plan | null, gaps = p ? p.crossings.map((x) => pathAt(path, Math.min(path.length, x.s)).y - x.y) : [];
     if (gaps.length && (gaps.every((g) => g > 2.5) || gaps.every((g) => g < -2.5))) { this.st.cross = gaps[0]! > 0 ? 'over' : 'under'; this.update(); }
   }
 

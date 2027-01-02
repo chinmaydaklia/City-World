@@ -2,7 +2,7 @@ import * as THREE from 'three';
 import type { Game } from '../game';
 import type { Building } from '../sim/town';
 import { design } from './architect';
-import { Mesh } from './shapes';
+import { grow, Mesh, poly, shrink, type Poly } from './shapes';
 
 /** Height limits that hide everything above `hi` and below `lo`. */
 export interface Cut { hi: { value: number }; lo: { value: number } }
@@ -38,6 +38,15 @@ export class Sites {
     if (old) return old;
     return [0, 1].map(() => { const c: Cut = { hi: { value: 0 }, lo: { value: -1e4 } }, m = this.facade(c); this.cuts.set(m, c); return m; });
   }
+  /** Scaffolding round an outline of any shape. */
+  private wrap(s: Mesh, q: Poly, H: number): void {
+    q.p.forEach((a, i) => {
+      const b = q.p[(i + 1) % q.p.length]!, l = Math.hypot(b[0] - a[0], b[1] - a[1]), ux = (b[0] - a[0]) / l, uz = (b[1] - a[1]) / l, n = Math.max(1, Math.round(l / 3.4));
+      const bar = (o0: number, o1: number, y0: number, y1: number, hex: number) => s.prism(poly([[a[0] - uz * o0, a[1] + ux * o0], [b[0] - uz * o0, b[1] + ux * o0], [b[0] - uz * o1, b[1] + ux * o1], [a[0] - uz * o1, a[1] + ux * o1]]), y0, y1, hex, 0, hex);
+      for (let k = 0; k < n; k++) s.box(a[0] + (b[0] - a[0]) * (k / n), a[1] + (b[1] - a[1]) * (k / n), -1, H, 0.13, 0.13, BAMBOO);
+      for (let y = 2.2; y < H; y += 3.2) { bar(0, 0.7, y, y + 0.1, PLANK); bar(-0.04, 0.04, y + 1, y + 1.1, BAMBOO); }
+    });
+  }
   private make(b: Building, detailed: boolean): void {
     const mats = this.material(), m = new Mesh(!detailed), base = this.game.terrain.heightAt(b.x, b.z);
     design(b, this.game.terrain, m, detailed ? m : null, this.game.shapes.get(b.id) ?? null);
@@ -45,17 +54,21 @@ export class Sites {
     body.geometry.computeBoundingBox();
     const s = new Mesh(), nx = Math.max(2, Math.round(W / 3.4)), nz = Math.max(2, Math.round(D / 3.4)), H = top - b.y + 2;
     s.at(b.x, b.y, b.z, b.rot, 0.5);
+    if (b.plan) this.wrap(s, grow(poly([...b.plan]), 0.95), H);
+    else {
     for (let i = 0; i <= nx; i++) for (const k of [-1, 1]) s.box((i / nx - 0.5) * W, (k * D) / 2, -1, H, 0.13, 0.13, BAMBOO);
     for (let i = 1; i < nz; i++) for (const k of [-1, 1]) s.box((k * W) / 2, (i / nz - 0.5) * D, -1, H, 0.13, 0.13, BAMBOO);
     for (let y = 2.2; y < H; y += 3.2) for (const k of [-1, 1]) {
       s.box(0, (k * D) / 2 - k * 0.35, y, y + 0.1, W, 0.7, PLANK); s.box((k * W) / 2 - k * 0.35, 0, y, y + 0.1, 0.7, D, PLANK);
       s.box(0, (k * D) / 2, y + 1, y + 1.1, W, 0.08, BAMBOO); s.box((k * W) / 2, 0, y + 1, y + 1.1, 0.08, D, BAMBOO);
     }
+    }
     const frame = this.mesh(s, b, mats[1]!);
     let deck: THREE.Mesh | null = null, crane: THREE.Mesh | null = null;
     if (b.kind !== 'house' && b.kind !== 'barn') {
-      deck = new THREE.Mesh(this.deckGeo, this.deckMat);
-      deck.scale.set(b.w * 0.8, 0.4, b.d * 0.78); deck.rotation.y = b.rot; deck.position.set(b.x, 0, b.z); deck.receiveShadow = true;
+      if (b.plan) { const q = new Mesh(); q.at(b.x, 0, b.z, b.rot, 0.5); q.prism(shrink(poly([...b.plan]), 0.78), -0.2, 0.2, 0x8d8a82, 0); deck = new THREE.Mesh(q.build(b.x, b.z), this.deckMat); }
+      else { deck = new THREE.Mesh(this.deckGeo, this.deckMat); deck.scale.set(b.w * 0.8, 0.4, b.d * 0.78); deck.rotation.y = b.rot; }
+      deck.position.set(b.x, 0, b.z); deck.receiveShadow = true;
       this.group.add(deck);
     }
     if (b.h > 15) {
@@ -80,6 +93,7 @@ export class Sites {
     if (!s) return;
     for (const o of [s.body, s.frame, s.crane]) { o?.removeFromParent(); o?.geometry.dispose(); }
     s.deck?.removeFromParent();
+    if (s.deck && s.deck.geometry !== this.deckGeo) s.deck.geometry.dispose();
     this.spare.push([s.body.material as THREE.Material, s.frame.material as THREE.Material]);
     this.live.delete(id);
   }

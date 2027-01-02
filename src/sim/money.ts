@@ -42,11 +42,11 @@ const SPEED = 34;
 export const GOALS: readonly Goal[] = [
   { id: 'kasarwadi', name: 'Wake up Kasarwadi', hint: 'Build a quicker road to it, until 5 new buildings stand there', prize: 4e7, near: (f) => (f.villages[1] ?? 0) / 5 },
   { id: 'toll', name: 'A road that pays', hint: 'Collect ₹1 Cr at toll gates', prize: 3e7, near: (_, m) => m.tolled / 1e7 },
-  { id: 'people30', name: '30,000 people', hint: 'Paint homes where access is good', prize: 3e7, near: (f) => f.people / 30000 },
+  { id: 'people55', name: '55,000 people', hint: 'Paint homes where access is good', prize: 3e7, near: (f) => f.people / 55000 },
   { id: 'flow', name: 'Keep it moving', hint: `Trips average ${SPEED} km/h for 3 months running, with Rush traffic`, prize: 6e7, near: (_, m) => m.swift / 3 },
   { id: 'tower', name: 'First new tower', hint: 'Paint Towers where access is best', prize: 4e7, near: (f) => f.towers },
   { id: 'villages', name: 'Three growing villages', hint: '25 new buildings in each village', prize: 8e7, near: (f) => f.villages.reduce((s, n) => s + Math.min(1, n / 25), 0) / Math.max(1, f.villages.length) },
-  { id: 'people40', name: '40,000 people', hint: 'Keep homes, work and roads in step', prize: 8e7, near: (f) => f.people / 40000 },
+  { id: 'people70', name: '70,000 people', hint: 'Keep homes, work and roads in step', prize: 8e7, near: (f) => f.people / 70000 },
 ];
 
 export interface MoneySave { earned: number; spent: number; month: number; part: number; now: Book; last: Book | null; done: string[]; swift: number; tolled: number }

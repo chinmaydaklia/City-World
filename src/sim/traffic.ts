@@ -84,7 +84,7 @@ function eta(d: number, v: number, a: number, vm: number): number {
 const drop = <T>(l: T[], x: T) => { const i = l.indexOf(x); if (i >= 0) l.splice(i, 1); };
 
 /** Already let into the junction ahead. Nobody may cut in front of it: they would wait for each other forever. */
-const cutsIn = (lane: Lane, behind: Vehicle | undefined): boolean => [behind, ...(behind ? [] : lane.coming)].some((v) => v?.claims.some((c) => c.turn.from === lane));
+const cutsIn = (lane: Lane, s: number): boolean => !!lane.turns[0]?.at.claims.some((c) => c.turn.from === lane && c.odo - c.v.odo > lane.length - s);
 
 /** Everything that moves. No drawing code here, so it can be tested alone. */
 export class Traffic {
@@ -113,7 +113,15 @@ export class Traffic {
   /** Size of the city that the traffic levels are meant for. */
   base: number;
   /** Trips follow the size of the city: twice the buildings, twice the trips. */
-  get bustle(): number { return Math.min(4, Math.max(0.25, this.places.total / (this.base || 1))); }
+  get bustle(): number { return Math.min(4, Math.max(0.25, this.places.total / ((this.base || 1) * this.joined))); }
+  /** How much larger the first town is than on its first roads, counting those since joined to them. */
+  get joined(): number {
+    if (this.sized !== this.places) { this.sized = this.places; this.old = this.places.list.reduce((n, p) => n + (this.first.has(p.building.id) ? p.weight : 0), 0); }
+    return Math.max(1, this.old / (this.base || 1));
+  }
+  /** Buildings that were always here. Getting a road does not make the city any larger. */
+  first: ReadonlySet<number> = new Set();
+  private sized: Places | null = null; private old = 0;
   /** Buildings have been finished or cleared. Vehicles whose destination is gone pick another. */
   setBuildings(list: readonly Building[], gone: ReadonlySet<number>): void {
     this.buildings = list;
@@ -182,7 +190,7 @@ export class Traffic {
     let i = lane.vehs.findIndex((o) => o.s < s);
     if (i < 0) i = lane.vehs.length;
     const f = lane.vehs[i - 1], b = lane.vehs[i];
-    if (cutsIn(lane, b)) return false;
+    if (cutsIn(lane, s)) return false;
     if ((f && f.s - f.len < s + room) || (b && s - v.len < b.s + room)) return false;
     lane.vehs.splice(i, 0, v);
     v.s = s; v.path = [lane];
@@ -430,6 +438,8 @@ export class Traffic {
         for (const z of zs) if (eta(dist + z.a1 + v.len, v.v, v.acc, vm) + ease > eta(wd + z.b0, w.v, w.acc, ov)) return false;
       }
     }
+    // Nor ahead of someone on the way to the same road who has already been let into the junction beyond it.
+    for (let i = at; i < list.length; i++) { const o = list[i]!; if (o.turn.to === lane && o.v.claims.some((k) => k.turn.from === lane)) return false; }
     const claim: Claim = { v, turn: t, odo: v.odo + dist };
     list.splice(at, 0, claim);
     v.claims.push(claim);
@@ -460,7 +470,7 @@ export class Traffic {
     if (target.ghosts.length || (target.coming.length && s < v.len + 40)) return;
     let i = target.vehs.findIndex((o) => o.s < s);
     if (i < 0) i = target.vehs.length;
-    const f = target.vehs[i - 1], b = target.vehs[i], ok = !cutsIn(target, b), fg = f ? f.s - f.len - s : 999, bg = b ? s - v.len - b.s : 999;
+    const f = target.vehs[i - 1], b = target.vehs[i], ok = !cutsIn(target, s), fg = f ? f.s - f.len - s : 999, bg = b ? s - v.len - b.s : 999;
     if (!ok) return;
     if (f && (fg < 1.2 + v.v * 0.35 + Math.max(0, (v.v * (v.v - f.v)) / 4) || (here && fg < gap * 1.4 + 8))) return;
     if (b && bg < 1.2 + b.v * 0.35 + Math.max(0, (b.v * (b.v - v.v)) / (here ? 3 : 5))) return;
@@ -501,7 +511,7 @@ export class Traffic {
       v0 = Math.min(v0, this.gate(v, mine - v.s, link));
       if (mine - v.s < 2.5 && v.v < 0.6 && v.paid !== Infinity) { v.paid += STEP; if (v.paid >= PAYING) this.pay(v, link); }
     }
-    let dist = here.length - v.s, open = !lead;
+    let dist = here.length - v.s, open = !lead, second = false;
     // A follower may ask as well once everyone in front has been let through.
     const mayAsk = (t: Turn) => open || (lead !== undefined && lead.path[0] === t.from && lead.claims.some((c) => c.turn.from === t.from));
     for (let k = 1; k < v.path.length && dist < look; k++) {
@@ -512,7 +522,7 @@ export class Traffic {
           for (const c of e.at.claims) if (c.turn.from === e.from) { const rear = c.v.odo - c.odo - c.v.len; if (rear < 0) this.see(v, dist + rear, c.v.v); }
           const stop = dist - (e.from.length - e.from.stop);
           const again = v.v > 0.5 || (this.ticks + v.id) % 3 === 0;
-          if (!(again && mayAsk(e) && stop < (v.v * v.v) / (2 * SOFT) + v.v + 9 && this.ask(v, e, dist))) { if (open) this.see(v, stop, 0, 0.3); if (open && stop < 3) v.wait += STEP; break; }
+          if (!(again && !second && mayAsk(e) && stop < (v.v * v.v) / (2 * SOFT) + v.v + 9 && this.ask(v, e, dist))) { if (open) this.see(v, stop, 0, 0.3); if (open && stop < 3) v.wait += STEP; break; }
         }
         v0 = Math.min(v0, Math.sqrt(capAt(e, 0) ** 2 + 2 * 1.6 * dist));
       }
@@ -521,6 +531,8 @@ export class Traffic {
         if (l) { lead = l; gap = dist + l.s - l.len; open = false; this.see(v, gap, l.v); }
         if (e.kind === 'lane') for (const g of e.ghosts) this.see(v, dist + g.s - g.len, g.v);
       }
+      // Someone else turns into this road first, so the junction after it is theirs to ask for first.
+      if (e.kind === 'lane' && e.coming.length > 1) { const t = v.path[k - 1] as Turn; for (const c of t.at.claims) { if (c.v === v && c.turn === t) break; if (c.turn.to === e) { second = true; break; } } }
       if (e.kind === 'lane') { const g = gateIn(e); if (g !== null && (v.route.length > 2 || v.route[v.route.length - 1] !== e.link || (this.places.byBuilding.get(v.to)?.s ?? 0) > g)) { const was = v.paid; v.paid = 0; v0 = Math.min(v0, this.gate(v, dist + g, e.link)); v.paid = was; } }
       dist += e.length;
     }

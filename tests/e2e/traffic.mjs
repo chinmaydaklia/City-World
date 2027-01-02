@@ -13,7 +13,7 @@ export async function trafficSteps({ page, drag, ev, tap, look, step, shot, net,
     assert.equal(await time(), c);
   });
   await step('a junction becomes signals, then a roundabout, by touch', async () => {
-    const id = await ev((j) => [...app.game.net.nodes.values()].filter((n) => app.arms(n.id)?.arms.length === 4 && app.game.traffic.crossAt(n.id).control === 'giveway').sort((a, b) => Math.hypot(a.x - j.x, a.z - j.z) - Math.hypot(b.x - j.x, b.z - j.z))[0].id, J);
+    const id = await ev((j) => [...app.game.net.nodes.values()].filter((n) => app.arms(n.id)?.arms.length === 4 && app.arms(n.id).arms.every((a) => !a.arm.seg.auto) && app.game.traffic.crossAt(n.id).control === 'giveway').sort((a, b) => Math.hypot(a.x - j.x, a.z - j.z) - Math.hypot(b.x - j.x, b.z - j.z))[0].id, J);
     const control = () => ev((i) => app.game.traffic.crossAt(i).control, id);
     const p = await ev((i) => {
       const n = app.game.net.nodes.get(i), t = app.game.traffic;
@@ -187,5 +187,20 @@ export async function trafficSteps({ page, drag, ev, tap, look, step, shot, net,
     assert.equal(await ev(() => app.looked), b.id);
     await shot('22-building');
     await tap('Close');
+  });
+  await step('the town grows by itself, opens a lane, and undo leaves that lane alone', async () => {
+    await tap('Explore'); await tap('Menu'); await tap('By itself'); await shot('19-growth-menu');
+    await page.getByRole('dialog').getByRole('button', { name: 'Close' }).tap();
+    const r = await ev(() => {
+      const g = app.game, lanes = () => [...g.net.segs.values()].filter((s) => s.auto).length, gone = [...g.net.segs.values()].filter((s) => s.auto).slice(0, 25).map((s) => s.id);
+      g.demolish(gone); g.growth.lanes.barred = [];
+      const road = [...g.net.segs.values()].find((s) => !s.auto && s.type === 'street').id, was = g.buildings.length, n = lanes();
+      g.demolish([road]);
+      for (let i = 0; i < 5000 && lanes() <= n; i++) g.step();
+      const opened = lanes(); g.undo();
+      return { was, now: g.buildings.length, n, opened, kept: lanes(), back: g.net.segs.has(road) };
+    });
+    assert.ok(r.opened > r.n && r.back && r.kept > r.n && r.now >= r.was, JSON.stringify(r));
+    await ev(() => app.setAuto(false));
   });
 }

@@ -1,3 +1,4 @@
+import { grow, poly } from './shapes';
 import * as THREE from 'three';
 import { halfWidth } from '../sim/roadTypes';
 import type { Met, Plan } from '../sim/plan';
@@ -85,14 +86,14 @@ export class Preview {
     const pos: number[] = [], col: number[] = [], idx: number[] = [], line: number[] = [], lc: number[] = [];
     for (const { building: b, how } of met) {
       const c = how === 'clear' ? BAD : how === 'through' || how === 'roof' ? OK : CALM, co = Math.cos(b.rot), si = Math.sin(b.rot), n = pos.length / 3, w = b.w / 2 + 0.6, d = b.d / 2 + 0.6, y0 = b.y, y1 = b.y + b.h + 1.2;
-      const P = [[-w, -d], [w, -d], [w, d], [-w, d]].map(([u, v]) => [b.x + u! * co + v! * si, b.z - u! * si + v! * co] as const);
+      const P = (b.plan ? grow(poly([...b.plan]), 0.6).p : [[-w, -d], [w, -d], [w, d], [-w, d]] as const).map(([u, v]) => [b.x + u * co + v * si, b.z - u * si + v * co] as const), m = P.length;
       for (const y of [y0, y1]) for (const [x, z] of P) { pos.push(x, y, z); col.push(c.r, c.g, c.b); }
-      for (let i = 0; i < 4; i++) {
-        const j = (i + 1) % 4;
-        idx.push(n + i, n + j, n + 4 + j, n + i, n + 4 + j, n + 4 + i);
-        for (const [p, q] of [[i, j], [i + 4, j + 4], [i, i + 4]] as const) for (const k of [p, q]) { line.push(...P[k % 4]!.slice(0, 1), k > 3 ? y1 : y0, P[k % 4]![1]); lc.push(c.r, c.g, c.b); }
+      for (let i = 0; i < m; i++) {
+        const j = (i + 1) % m;
+        idx.push(n + i, n + j, n + m + j, n + i, n + m + j, n + m + i);
+        for (const [p, q] of [[i, j], [i + m, j + m], [i, i + m]] as const) for (const k of [p, q]) { line.push(P[k % m]![0], k >= m ? y1 : y0, P[k % m]![1]); lc.push(c.r, c.g, c.b); }
+        if (i > 1) idx.push(n + m, n + m + i - 1, n + m + i);
       }
-      idx.push(n + 4, n + 5, n + 6, n + 4, n + 6, n + 7);
     }
     const put = (o: THREE.Mesh | THREE.LineSegments, p: number[], c: number[], i?: number[]) => { o.geometry.dispose(); o.geometry = new THREE.BufferGeometry(); o.geometry.setAttribute('position', new THREE.Float32BufferAttribute(p, 3)); o.geometry.setAttribute('color', new THREE.Float32BufferAttribute(c, 3)); if (i) o.geometry.setIndex(i); };
     put(this.boxes, pos, col, idx); put(this.edges, line, lc);

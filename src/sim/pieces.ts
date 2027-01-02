@@ -85,7 +85,7 @@ export function planPiece(net0: Network, terrain: Terrain, spec: PieceSpec, at: 
     const p = planRoute(net, terrain, { type, bridge: 'auto', curves, start: { h: 0, ...(start && { snap: start }) }, end: { h: 0, ...(end && { snap: end }) }, midH: null, cross });
     roads.push(p); cost += p.cost;
     if (!p.ok) { why ??= p.issues.find((i) => i.level === 'block')!.text; return false; }
-    net = commit(net, p, true);
+    net = commit(net, p, 'own');
     return true;
   };
   /** A loose end nearby that this end should meet. */

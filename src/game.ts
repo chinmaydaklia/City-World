@@ -1,3 +1,5 @@
+import { inTheWay } from './sim/backlanes';
+import { STARTER_LANES } from './sim/starterLanes';
 import { demolish, emptyNetwork, pathAt, pathOf, restyle, setControl, type Network } from './sim/network';
 import { commit, mergeable, planRoute, type Draft, type Plan } from './sim/plan';
 import { kindAt, structures, troughs, type Interval, type Span } from './sim/profile';
@@ -8,7 +10,7 @@ import { displaced, standingSpace, starterNetwork, townBuildings, VILLAGES, type
 import { LEVELS, Traffic, type Takings } from './sim/traffic';
 import { weightOf } from './sim/demand';
 import { FIRST_ID, Growth, type Change, type GrowthSave } from './sim/growth';
-import { changedLand, starterZones, type Zones } from './sim/zones';
+import { changedLand, starterZones, type Zones, zoneAt } from './sim/zones';
 import { History } from './sim/history';
 import type { Control } from './sim/junction';
 import { halfWidth, type BridgeStyle } from './sim/roadTypes';
@@ -55,7 +57,7 @@ export class Game {
     this.money = new Money(mode === 'challenge', books);
     this.derive();
     this.traffic = new Traffic(this.net, this.buildings, this.gone, seed);
-    this.traffic.base = weightOf(first) * 0.53;
+    this.traffic.base = weightOf(first) * 0.53; this.traffic.first = new Set(first.map((b) => b.id));
     this.traffic.prime(130);
     this.traffic.openTakings(takings);
     this.growth = new Growth(this, seed, grown ?? undefined);
@@ -107,6 +109,7 @@ export class Game {
     const before = this.history.value, now = { ...before, ...next, spent: before.spent + (this.money.on ? cost : 0) };
     if (now.net === before.net && now.zones === before.zones) return true;
     this.history.push(now);
+    if (now.net !== before.net) this.growth.lanes.forget(before.net, now.net);
     this.changed(before);
     return true;
   }
@@ -123,9 +126,15 @@ export class Game {
     this.part = 0;
     const c = this.growth.step();
     if (c) this.grew(c);
+    const lane = this.mayOpen() ? this.growth.lane() : null;
+    if (lane) { const before = this.history.value; this.history.amend({ ...before, net: lane }); this.changed(before); }
     const won = this.money.step(this.facts());
     if (won.length) this.onGoals(won);
   }
+  /** Whether the town may open a lane just now. Not while the player is drawing. */
+  mayOpen: () => boolean = () => true;
+  /** Opens the starting town's back lanes, so that a new city does not begin with half its buildings cut off. */
+  openTown(): this { const b = this.history.value, net = this.growth.lanes.lay(b.net, STARTER_LANES); this.history.amend({ ...b, net }); this.changed(b); return this; }
   // ---- Money ----
   get balance(): number { return this.money.earned - this.history.value.spent; }
   /** Whether the city can pay. In sandbox it always can. */
@@ -133,13 +142,13 @@ export class Game {
   get books(): MoneySave | null { return this.money.on || this.money.month > 1 ? this.money.save(this.history.value.spent) : null; }
   private worth: { net: Network; value: number } | null = null;
   private facts(): Facts {
-    if (this.worth?.net !== this.net) { let value = 0; for (const s of this.net.segs.values()) value += roadValue(s.type, this.structures.get(s.id)!); this.worth = { net: this.net, value }; }
+    if (this.worth?.net !== this.net) { let value = 0; for (const s of this.net.segs.values()) if (!s.auto || s.type !== 'lane') value += roadValue(s.type, this.structures.get(s.id)!); this.worth = { net: this.net, value }; }
     const t = this.traffic, { people, jobs } = this.growth.access.total, villages = VILLAGES.map(() => 0);
     let towers = 0;
     for (const b of this.buildings) {
       if (b.id < FIRST_ID || b.until !== undefined) continue;
       if (b.kind === 'tower') towers++;
-      VILLAGES.forEach((v, i) => { if (Math.hypot(b.x - v.x, b.z - v.z) < v.r * 1.3) villages[i]!++; });
+      VILLAGES.forEach((v, i) => { if (Math.hypot(b.x - v.x, b.z - v.z) < v.r * 1.3 && zoneAt(this.zones, b.x, b.z)) villages[i]!++; });
     }
     return { people, jobs, arrived: t.arrived, metres: t.metres, seconds: t.seconds, tolls: t.takings, roads: this.worth.value, villages, towers, full: t.rate >= LEVELS.rush };
   }
@@ -167,8 +176,24 @@ export class Game {
 
   /** `replace` is a road being reshaped: it is taken out first, in the same undo step. */
   without(replace?: number): Network { return replace === undefined ? this.net : demolish(this.net, [replace]); }
-  plan(d: Draft, replace?: number): Plan { 
-    const base = this.baseFor(replace);
+  plan(d: Draft, replace?: number): Plan {
+    const base = this.baseFor(replace), p = this.planOn(base, d);
+    if (p.ok) return p;
+    // The town's own little lanes never stand in the player's way.
+    const ids = inTheWay(base, p.path, halfWidth(d.type), (s) => [p.from, p.to].some((t) => t && ('node' in t ? s.a === t.node || s.b === t.node : t.seg === s.id)));
+    if (!ids.length) return p;
+    const q = this.planOn(this.sparing(base, ids), d);
+    if (!q.ok || !!q.from !== !!p.from || !!q.to !== !!p.to) return p;
+    return { ...q, yields: ids, issues: [...q.issues, { level: 'warn', code: 'yields', text: ids.length > 1 ? 'Small back lanes here make way.' : 'A small back lane here makes way.' }] };
+  }
+  private spared: { base: Network; key: string; net: Network } | null = null;
+  /** Roads without some back lanes. Kept, as the same ones are asked for while a road is being drawn. */
+  private sparing(base: Network, ids: readonly number[]): Network {
+    const key = ids.join();
+    if (this.spared?.base !== base || this.spared.key !== key) this.spared = { base, key, net: demolish(base, ids) };
+    return this.spared.net;
+  }
+  private planOn(base: Network, d: Draft): Plan {
     if (this.stand?.net !== base) {
       const gone = base === this.net ? this.gone : this.settle(base, reserveNetwork(base, structures(base, this.terrain), this.terrain)).gone;
       this.stand = { net: base, list: this.buildings.filter((b) => !gone.has(b.id)) };
@@ -186,10 +211,11 @@ export class Game {
   adopt(net: Network, cost = 0): boolean { return this.apply({ net }, cost); }
   /** Takes on roads of another type. */
   retype(net: Network): boolean { return this.apply({ net }, this.money.on ? this.priceOfChange(net) : 0); }
+  private baseOf(plan: Plan, replace?: number): Network { const base = this.baseFor(replace); return plan.yields ? this.sparing(base, plan.yields) : base; }
   /** `merge` joins the road's ends as merging lanes, without a crossing, wherever that can be done. */
   build(plan: Plan, replace?: number, merge = false): boolean {
-    const base = this.baseFor(replace);
-    let net = commit(base, plan, true);
+    const base = this.baseOf(plan, replace);
+    let net = commit(base, plan, 'own');
     if (merge) for (const id of mergeable(base, plan, net)) net = setControl(net, id, { kind: 'merge' });
     // A road that is moved keeps its toll, on its longest piece.
     const toll = replace === undefined ? undefined : this.net.segs.get(replace)?.toll;
@@ -200,8 +226,10 @@ export class Game {
     return this.apply({ net }, this.priceOf(plan, replace));
   }
   /** Whether a planned road could merge at either end. */
-  canMerge(plan: Plan, replace?: number): boolean { const base = this.baseFor(replace); return plan.ok && !!(plan.from || plan.to) && mergeable(base, plan, commit(base, plan)).length > 0; }
-  demolish(ids: number[]): void { this.apply({ net: demolish(this.net, ids) }, -this.refund(ids)); }
+  canMerge(plan: Plan, replace?: number): boolean { const base = this.baseOf(plan, replace); return plan.ok && !!(plan.from || plan.to) && mergeable(base, plan, commit(base, plan)).length > 0; }
+  demolish(ids: number[]): void {
+    for (const id of ids) { const s = this.net.segs.get(id); if (s?.auto) { const p = pathOf(s), m = pathAt(p, p.length / 2); this.growth.lanes.barred.push([Math.round(m.x), Math.round(m.z)]); } }
+    this.apply({ net: demolish(this.net, ids) }, -this.refund(ids)); }
   setBridge(id: number, bridge: BridgeStyle): void { this.apply({ net: restyle(this.net, id, { bridge }) }); }
   /** Puts a toll on a road, changes it, or takes it off with null. False when the road has no open stretch long enough for a gate. */
   setToll(id: number, toll: { fee: number; tag: boolean } | null): boolean | 'poor' {
@@ -224,6 +252,8 @@ export class Game {
   }
   setControl(node: number, ctl: Control): boolean { return this.apply({ net: setControl(this.net, node, ctl) }, (this.net.nodes.get(node)?.ctl?.kind ?? 'auto') === ctl.kind ? 0 : CONTROL_PRICE[ctl.kind] ?? 0); }
   clearRoads(): void { this.apply({ net: { ...emptyNetwork(), nextId: this.net.nextId } }, -this.refund([...this.net.segs.keys()])); }
-  undo(): boolean { const b = this.history.value, ok = this.history.undo(); if (ok) this.changed(b); return ok; }
-  redo(): boolean { const b = this.history.value, ok = this.history.redo(); if (ok) this.changed(b); return ok; }
+  undo(): boolean { const b = this.history.value, ok = this.history.undo(); if (ok) this.settleLanes(b); return ok; }
+  redo(): boolean { const b = this.history.value, ok = this.history.redo(); if (ok) this.settleLanes(b); return ok; }
+  /** Lanes the town opened meanwhile are not part of what is undone. */
+  private settleLanes(b: City): void { const v = this.history.value, net = v.net === b.net ? v.net : this.growth.lanes.again(v.net, b.net); if (net !== v.net) this.history.amend({ ...v, net }); this.changed(b); }
 }

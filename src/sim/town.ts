@@ -5,6 +5,7 @@ import { structures } from './profile';
 import { halfWidth } from './roadTypes';
 import { groundOf, peakOf, topOf, type Shape } from './meet';
 import { reserveNetwork, Space, type Reservation } from './space';
+import { fill, type Plan2 } from './lots';
 import { noise, rng, type Terrain } from './terrain';
 
 /** Settlements in the first city. The radius shapes density. */
@@ -17,7 +18,7 @@ export const VILLAGES = [
 
 export type BuildingKind = 'house' | 'shop' | 'flats' | 'office' | 'tower' | 'shed' | 'barn';
 /** The first town is generated from the seed and never saved. Buildings grown in zones are. */
-export interface Building { id: number; kind: BuildingKind; x: number; z: number; y: number; rot: number; w: number; d: number; h: number; seed: number; /** When work on it began and will end, in growth seconds. Left out once it is finished. */ from?: number; until?: number }
+export interface Building { id: number; kind: BuildingKind; x: number; z: number; y: number; rot: number; w: number; d: number; h: number; seed: number; /** When work on it began and will end, in growth seconds. Left out once it is finished. */ from?: number; until?: number; /** Outline of a building shaped to its land: points along its width and towards its front. Left out for plain ones. */ plan?: Plan2 }
 
 export const urbanAt = (x: number, z: number): number => {
   let u = Math.max(0, 1 - Math.hypot(x - TOWN.x, (z - TOWN.z) * 1.25) / TOWN.r);
@@ -135,12 +136,22 @@ export function footprintHit(space: Space, x: number, z: number, ax: number, az:
   return false;
 }
 
+const filled = new WeakMap<Plan2, { x: number; z: number; r: number }[]>();
+/** Circles that cover a building's ground, in the world. */
+export function circlesOf(b: Building): { x: number; z: number; r: number }[] {
+  const c = Math.cos(b.rot), q = Math.sin(b.rot), out: { x: number; z: number; r: number }[] = [], put = (u: number, v: number, r: number) => out.push({ x: b.x + u * c + v * q, z: b.z - u * q + v * c, r });
+  if (b.plan) { let f = filled.get(b.plan); if (!f) filled.set(b.plan, (f = fill(b.plan))); for (const e of f) put(e.x, e.z, e.r); return out; }
+  const r = Math.min(b.w, b.d) / 2, long = Math.max(b.w, b.d), n = Math.max(1, Math.ceil(long / (r * 1.5)));
+  for (let i = 0; i < n; i++) { const k = n === 1 ? 0 : ((i / (n - 1)) * 2 - 1) * (long / 2 - r); if (b.w >= b.d) put(k, 0, r); else put(0, k, r); }
+  return out;
+}
+
 /** Space taken up by standing buildings. One that carries a road ends at its roof. */
 export function standingSpace(list: readonly Building[], shapes: ReadonlyMap<number, Shape>, t: Terrain): Space {
   const s = new Space();
   for (const b of list) {
-    const r = Math.min(b.w, b.d) / 2, long = Math.max(b.w, b.d), n = Math.max(1, Math.ceil(long / (r * 1.5))), c = Math.cos(b.rot), q = Math.sin(b.rot), top = shapes.get(b.id)?.rest ? topOf(b, groundOf(b, t)) : peakOf(b);
-    for (let i = 0; i < n; i++) { const k = n === 1 ? 0 : ((i / (n - 1)) * 2 - 1) * (long / 2 - r), [u, v] = b.w >= b.d ? [k, 0] : [0, k]; s.add({ owner: b.id, x: b.x + u * c + v * q, z: b.z - u * q + v * c, r, y0: b.y - 4, y1: top }); }
+    const top = shapes.get(b.id)?.rest ? topOf(b, groundOf(b, t)) : peakOf(b);
+    for (const c of circlesOf(b)) s.add({ owner: b.id, ...c, y0: b.y - 4, y1: top });
   }
   return s;
 }
@@ -149,7 +160,7 @@ export function standingSpace(list: readonly Building[], shapes: ReadonlyMap<num
 export function displaced(buildings: readonly Building[], space: Space, spared?: (road: number, building: number) => boolean): Set<number> {
   const out = new Set<number>();
   for (const b of buildings) {
-    if (footprintHit(space, b.x, b.z, Math.cos(b.rot), -Math.sin(b.rot), b.w, b.d, b.y - 4, peakOf(b) + 1, spared && ((e) => !spared(e.owner, b.id)))) out.add(b.id);
+    if (circlesOf(b).some((c) => space.hit(c.x, c.z, c.r, b.y - 4, peakOf(b) + 1, undefined, spared && ((e) => !spared(e.owner, b.id))))) out.add(b.id);
   }
   return out;
 }

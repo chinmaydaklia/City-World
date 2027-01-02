@@ -2,7 +2,8 @@ import { rng, type Terrain } from '../sim/terrain';
 import type { Building } from '../sim/town';
 import { groundOf, topOf, type Opening, type Shape } from '../sim/meet';
 import { aroundRoad, passage, supports, upperFloor } from './shared';
-import { bow, chamfer, ell, ellipse, F, FLOOR, grow, notch, poly, rect, rounded, turn, you, type Mesh, type Poly, type Pt } from './shapes';
+import { inside } from '../sim/lots';
+import { bow, chamfer, ell, ellipse, F, FLOOR, grow, notch, poly, rect, rounded, shrink, soften, turn, you, type Mesh, type Poly, type Pt } from './shapes';
 
 const WALLS = [0xc4b496, 0xb59a76, 0xcfc6b2, 0x9f998b, 0xc29c6e, 0xa9705a, 0xc9b78f, 0x8f9c9b, 0xd0ae76, 0xb1b3aa, 0xbf9480, 0x9dac9a, 0xb7a6a0];
 const ACCENT = [0xb4553a, 0x3f7f86, 0xd39a3a, 0x7a5a4a, 0x5b7a58, 0x8c4a52, 0x4a6488, 0xe8e3d6];
@@ -240,6 +241,48 @@ function barn(s: Site): void {
   for (let i = 0; i < 5; i++) { const x = -w / 2 - 1.7 - (i % 2) * 1.3, q = -d * 0.3 + Math.floor(i / 2) * 1.9; f.drum(x, q, g - 0.3, g + 1.1, 0.7, 0xc9a853); }
 }
 
+/** A building whose walls follow the edges of its land. `q` is that outline, `room` the clear distance round its middle. */
+function fitted(s: Site, kind: Building['kind'], q: Poly, room: number): void {
+  const { m, f, r, g, top, pick } = s, wall = pick(WALLS), glass = pick(GLASS), accent = pick(ACCENT), style = r(), H = top - g;
+  const kit = (o: Poly, y: number) => {
+    if (!f) return;
+    f.parapet(o, y, 1.05, SLAB);
+    const k = Math.min(1, room / 5.5), black = r() < 0.6 ? TANK : 0xd8dcda;
+    f.box(0, 0, y, y + 2.7, 4 * k, 3.2 * k, 0xcdc6b8, F.plain, SLAB); f.box(0, 0, y + 2.7, y + 2.9, 4.5 * k, 3.7 * k, SLAB);
+    f.drum(0, 0, y + 2.9, y + 4.4, 0.8 * k, black); f.drum(0, 0, y + 4.4, y + 4.7, 0.8 * k, black, 0.25);
+  };
+  if (kind === 'house') {
+    const body = grow(q, -0.5), paint = pick(HOUSE), o = soften(body, 1.2, 2);
+    if (style < 0.55) {
+      m.prism(body, -1, top, paint, F.house, paint, g);
+      const e = grow(body, 0.7), ridge = shrink(body, 0.22), y = top + Math.min(2.6, room * 0.42);
+      m.loft(e, ridge, top, y, pick(ROOF), F.tile); m.cap(ridge, y, 0x75665b, F.tile); m.cap(e, top - 0.02, 0x8d8578, F.plain, true); m.band(e, top - 0.2, top + 0.02, 0.05, 0xd8d2c4, 0, false);
+    } else { m.prism(o, -1, top, paint, F.house, 0xb9ae9c, g); m.band(o, top - 0.1, top + 0.25, 0.5, 0xd9d2c2, -0.2); kit(o, top); }
+    m.band(body, g - 0.6, g + 0.2, 0.12, 0x9a8f80, 0, false);
+  } else if (kind === 'tower') {
+    const pod = soften(q, 5), py = g + FLOOR * 2.6, a = soften(shrink(q, 0.82), 6, 5), b = shrink(a, style < 0.5 ? 0.78 : 1);
+    m.prism(pod, -1, py, wall, F.shop, GREEN, g); m.band(pod, py - 0.6, py + 0.5, 0.45, SLAB, -0.4, false);
+    m.loft(a, b, py, top, glass, style < 0.75 ? F.glass : F.ribbon, g); m.cap(b, top, s.deck);
+    for (let i = 1, n = Math.max(2, Math.round(H / 16)); i < n; i++) { const t = i / n, y = py + (top - py) * t; m.band(shrink(a, 1 - t * (style < 0.5 ? 0.22 : 0)), y - 0.25, y + 0.25, 0.35, SLAB); }
+    m.parapet(b, top, 2, SLAB); const c = shrink(b, 0.5); m.prism(c, top, top + 4, glass, F.glass, SLAB, g); m.drum(0, 0, top + 4, top + 14, 0.4, STEEL, 0.06);
+  } else if (kind === 'office') {
+    const o = soften(q, style < 0.5 ? 5 : 2.2, 5);
+    m.prism(o, s.b, top, style < 0.5 ? wall : glass, style < 0.5 ? F.ribbon : F.glass, s.deck, g);
+    for (let y = g + FLOOR, k = style < 0.5 ? 1 : 2; y < top + 1; y += FLOOR * k) m.band(o, y - 0.35, y + 0.28, 0.42, style < 0.5 ? 0xc6bfb0 : SLAB);
+    m.band(o, top - 0.5, top + 0.7, 0.7, accent, -0.35); kit(o, top);
+  } else if (kind === 'shop') {
+    const o = soften(q, 2.6, 4), y1 = g + 3.9;
+    m.prism(o, s.b, y1, 0xa69f92, F.shop, s.deck, g); const u = shrink(o, 0.97); m.prism(u, y1, top, wall, F.flats, s.deck, g + 0.7);
+    m.loft(grow(o, 1.5), o, g + 2.6, g + 3.25, pick(SIGN), F.sign); m.band(o, y1 - 0.5, y1 + 0.55, 0.35, pick(SIGN), 0); m.band(u, top - 0.3, top + 0.35, 0.5, accent, -0.25); kit(u, top);
+  } else {
+    // Flats with balconies that run right round the corners.
+    const o = soften(q, 2.4, 4), body = grow(q, -1.1), core = soften(body, 2, 4), every = style < 0.5 ? 1 : 2;
+    m.prism(core, s.b, top, wall, F.flats, s.deck, g); m.band(core, g - 0.1, g + 0.35, 0.12, 0x9c9486, 0, false);
+    for (let y = g + FLOOR, i = 0; y < top - 1; y += FLOOR * every, i++) { m.loft(o, o, y - 0.16, y + 0.85, i % 3 ? 0xcbc4b4 : accent, F.plain); m.cap(o, y, SLAB, F.plain); f?.cap(o, y - 0.16, 0x9b958a, F.plain, true); }
+    m.band(core, top - 0.25, top + 0.15, 0.9, SLAB, -0.2); kit(core, top);
+  }
+}
+
 /** Paved plot, garden and compound wall, so that a building belongs to its ground. */
 function plot(s: Site, kind: Building['kind'], gap: Opening | null): void {
   const { m, f, r, w, d, g } = s, big = kind === 'tower' ? 1.22 : 1, home = kind === 'house', W = w * big + (home ? 4.4 : kind === 'tower' ? 1 : 2.6), D = d * big + (home ? 6.2 : kind === 'tower' ? 1.4 : 3.4);
@@ -259,6 +302,12 @@ export function design(b: Building, t: Terrain, m: Mesh, f: Mesh | null, shape: 
   for (const x of [m, f]) x?.at(b.x, b.y, b.z, b.rot, b.seed);
   const r = rng(Math.floor(b.seed * 4294967295)), ground = groundOf(b, t), g = ground - b.y + 0.18, top = topOf(b, ground) - b.y, gap = shape?.open ?? null, rest = shape?.rest ?? null, { w, d } = b;
   const s: Site = { m, f, r, deck: DECK[Math.floor(b.seed * 7919) % DECK.length]!, w, d, g, top, b: -1, up: false, pick: (a) => a[Math.floor(r() * a.length)]! };
+  if (b.plan) {
+    const q = poly(b.plan.map(([x, z]): Pt => [x, z])), pad = grow(q, b.kind === 'house' ? 1.6 : 1.2);
+    fitted(s, b.kind, q, inside(b.plan, 0, 0));
+    m.prism(pad, -1.5, g - 0.02, 0x9f978a, F.plain, b.kind === 'house' ? LAWN : PAVE);
+    return;
+  }
   if (gap) {
     const up = upperFloor(gap, b.y, top), glass = b.kind === 'tower' || b.kind === 'office';
     passage(m, f, gap, b.y, w, d, g, up, glass ? GLASS[Math.floor(b.seed * 977) % GLASS.length]! : WALLS[Math.floor(b.seed * 977) % WALLS.length]!, glass ? F.ribbon : F.flats);

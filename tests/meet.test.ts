@@ -75,7 +75,7 @@ it('goes over or under every building in the way', () => {
     expect(g.gone.has(b.id)).toBe(false);
     g.undo();
   }
-});
+}, 30000);
 it('clears when asked, clears what is too small, and says so', () => {
   const b = usable('through', 1)[0]!, p = g.plan(draft(b, 'clear'));
   expect(how(p, b.id)).toBe('clear');

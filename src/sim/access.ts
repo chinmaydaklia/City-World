@@ -1,3 +1,4 @@
+import { planArea } from './lots';
 import type { Link } from './lanes';
 import type { Building } from './town';
 import type { ZoneId } from './zones';
@@ -6,7 +7,7 @@ import type { Traffic } from './traffic';
 /** What a building offers the rest of the city: people who live there, places to work, room for shoppers, and goods made. */
 export interface Offer { people: number; jobs: number; shops: number; goods: number }
 export function offerOf(b: Building): Offer {
-  const area = b.w * b.d * 0.7 * Math.max(1, Math.round(b.h / 3.2)), n = (v: number) => Math.round(v);
+  const area = (b.plan ? planArea(b.plan) : b.w * b.d * 0.7) * Math.max(1, Math.round(b.h / 3.2)), n = (v: number) => Math.round(v);
   switch (b.kind) {
     case 'house': return { people: 5, jobs: 0, shops: 0, goods: 0 };
     case 'flats': return { people: n(area / 20), jobs: 0, shops: 0, goods: 0 };
@@ -55,8 +56,8 @@ export class Access {
    */
   from(link: Link, along = 0.5, age = 45): Reach {
     const back = this.traffic.graph.links.get(`${link.seg.id}${link.fwd ? '-' : '+'}`), a = this.leaving(link, age), b = back && this.leaving(back, age), r = { people: 0, jobs: 0, shops: 0, goods: 0 };
-    const ka = Math.exp((-(1 - along) * this.traffic.linkTime(link)) / FADE), kb = back ? Math.exp((-along * this.traffic.linkTime(back)) / FADE) : 0, here = this.offers.get(link), there = back && this.offers.get(back);
-    for (const k of NEEDS) r[k] = 1 - Math.exp(-(Math.max(a[k] * ka, b ? b[k] * kb : 0) + 0.8 * ((here?.[k] ?? 0) + (there?.[k] ?? 0))) / ENOUGH[k]);
+    const ka = Math.exp((-(1 - along) * this.traffic.linkTime(link)) / FADE), kb = back ? Math.exp((-along * this.traffic.linkTime(back)) / FADE) : 0, here = this.offers.get(link), there = back && this.offers.get(back), { joined } = this.traffic;
+    for (const k of NEEDS) r[k] = 1 - Math.exp(-(Math.max(a[k] * ka, b ? b[k] * kb : 0) + 0.8 * ((here?.[k] ?? 0) + (there?.[k] ?? 0))) / (ENOUGH[k] * joined));
     return r;
   }
   /** What can be reached beyond the end of a road, worth less the longer it takes. Kept for `age` seconds. */

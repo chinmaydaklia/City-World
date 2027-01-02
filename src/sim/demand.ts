@@ -31,13 +31,15 @@ export class Places {
   total = 0;
 
   constructor(net: Network, graph: LaneGraph, buildings: readonly Building[], gone: ReadonlySet<number>) {
-    const cells = cellsOf(net);
+    const cells = cellsOf(net), fit = new Map<number, boolean>();
+    // A stretch too short to pull over on serves nobody; the next nearest road does.
+    const usable = (id: number): boolean => { let v = fit.get(id); if (v === undefined) fit.set(id, (v = (graph.links.get(`${id}+`)?.lanes[0]?.length ?? 0) >= 34)); return v; };
     for (const b of buildings) {
       if (gone.has(b.id) || b.until !== undefined) continue;
       let best = (b.d / 2 + 34) ** 2, hit: { seg: Segment; i: number } | null = null;
       for (let u = -1; u <= 1; u++) for (let w = -1; w <= 1; w++) for (const c of cells.get(key(b.x + u * CELL, b.z + w * CELL)) ?? []) {
         const p = pathOf(c.seg).pts[c.i]!, d = (p.x - b.x) ** 2 + (p.z - b.z) ** 2;
-        if (d < best && Math.abs(p.y - b.y) < 6) { best = d; hit = c; }
+        if (d < best && Math.abs(p.y - b.y) < 6 && usable(c.seg.id)) { best = d; hit = c; }
       }
       if (!hit) continue;
       const p = pathOf(hit.seg).pts[hit.i]!, right = (b.x - p.x) * -p.tz + (b.z - p.z) * p.tx > 0;

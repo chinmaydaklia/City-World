@@ -2,7 +2,7 @@ import type { PathPoint, Segment } from './network';
 import { kindAt, type Interval } from './profile';
 import { halfWidth, type RoadTypeId } from './roadTypes';
 import type { Terrain } from './terrain';
-import type { Building } from './town';
+import { circlesOf, type Building } from './town';
 
 /** What a road does about buildings in its way. */
 export type Meet = 'clear' | 'through' | 'roof' | 'over' | 'under';
@@ -48,8 +48,10 @@ export function local(b: Building, x: number, z: number): [number, number] {
 /** Stretch of a road whose width covers part of a building's plot, or null. Uses the same circles as `displaced`. */
 export function spanOver(b: Building, pts: readonly PathPoint[], half: number): { s0: number; s1: number; pts: PathPoint[] } | null {
   const r = Math.min(b.w, b.d) / 2, long = Math.max(b.w, b.d), n = Math.max(1, Math.ceil(long / (r * 1.5))), reach = r + half + 1, out: PathPoint[] = [], far = long / 2 + reach;
+  const own = b.plan && circlesOf(b);
   for (const p of pts) {
     if (Math.abs(p.x - b.x) > far || Math.abs(p.z - b.z) > far) continue;
+    if (own) { if (own.some((c) => Math.hypot(p.x - c.x, p.z - c.z) < c.r + half + 1)) out.push(p); continue; }
     const [u, v] = local(b, p.x, p.z);
     for (let i = 0; i < n; i++) {
       const k = n === 1 ? 0 : ((i / (n - 1)) * 2 - 1) * (long / 2 - r);
@@ -88,7 +90,7 @@ export interface Shape { open: Opening | null; rest: Rest | null }
 
 /** Passage for a road through a building, or null when the building is too small for it. */
 export function openingFor(b: Building, t: Terrain, pts: readonly PathPoint[], type: RoadTypeId): Opening | null {
-  if (b.kind === 'house' || b.kind === 'shed' || b.kind === 'barn') return null;
+  if (b.kind === 'house' || b.kind === 'shed' || b.kind === 'barn' || b.plan) return null;
   const half = halfWidth(type), ground = groundOf(b, t), W = b.w / 2, D = b.d / 2;
   const q = pts.map((p) => ({ p, l: local(b, p.x, p.z) })).filter(({ l }) => Math.abs(l[0]) < W + 4 && Math.abs(l[1]) < D + 4);
   if (q.length < 2) return null;
@@ -107,7 +109,7 @@ export function openingFor(b: Building, t: Terrain, pts: readonly PathPoint[], t
   const floor = low - deckOf(type) - 0.3;
   return { nx, nz, o, hw, y0: floor - ground > FLOOR ? floor : null, y1, sides };
 }
-export const canRest = (b: Building): boolean => b.kind !== 'house' && b.kind !== 'shed' && b.kind !== 'barn' && Math.min(b.w, b.d) >= 9;
+export const canRest = (b: Building): boolean => b.kind !== 'house' && b.kind !== 'shed' && b.kind !== 'barn' && !b.plan && Math.min(b.w, b.d) >= 9;
 /** Road surface height for a road resting on a building. */
 export const restLevel = (b: Building, t: Terrain, type: RoadTypeId): number => topOf(b, groundOf(b, t)) + deckOf(type) + 0.7;
 /** Where a building holds up a road, or null when the road is too low or too high above it. */
