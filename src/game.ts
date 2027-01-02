@@ -4,19 +4,22 @@ import { kindAt, structures, troughs, type Interval, type Span } from './sim/pro
 import { shapesOf, type Shape } from './sim/meet';
 import { reserveNetwork, Space } from './sim/space';
 import { Terrain } from './sim/terrain';
-import { displaced, standingSpace, starterNetwork, townBuildings, type Building } from './sim/town';
-import { Traffic, type Takings } from './sim/traffic';
+import { displaced, standingSpace, starterNetwork, townBuildings, VILLAGES, type Building } from './sim/town';
+import { LEVELS, Traffic, type Takings } from './sim/traffic';
 import { weightOf } from './sim/demand';
-import { Growth, type Change, type GrowthSave } from './sim/growth';
+import { FIRST_ID, Growth, type Change, type GrowthSave } from './sim/growth';
 import { changedLand, starterZones, type Zones } from './sim/zones';
 import { History } from './sim/history';
 import type { Control } from './sim/junction';
 import { halfWidth, type BridgeStyle } from './sim/roadTypes';
 import { TOLL_ROOM } from './sim/lanes';
 
+import { CONTROL_PRICE, Money, REFUND, refundOf, roadValue, TOLL_PRICE, type Facts, type Goal, type MoneySave } from './sim/money';
+import { valueOf } from './sim/meet';
+
 export interface Box { x0: number; z0: number; x1: number; z1: number }
 /** What the player has decided, and so what undo goes back over. */
-interface City { readonly net: Network; readonly zones: Zones }
+interface City { readonly net: Network; readonly zones: Zones; /** Rupees spent on building so far, less refunds. */ readonly spent: number }
 /** What kind of change listeners are told about. */
 export type What = 'net' | 'zones' | 'buildings';
 
@@ -37,15 +40,19 @@ export class Game {
   private byId = new Map<number, Building>();
   readonly traffic: Traffic;
   readonly growth: Growth;
+  readonly money: Money;
+  /** Told when goals are reached. */
+  onGoals: (won: Goal[]) => void = () => {};
   private readonly listeners: ((dirty: Box[], what: What) => void)[] = [];
 
-  constructor(public seed: number, net?: Network, zones?: Zones | null, grown?: GrowthSave | null, takings?: Takings) {
+  constructor(public seed: number, net?: Network, zones?: Zones | null, grown?: GrowthSave | null, takings?: Takings, mode: 'sandbox' | 'challenge' = 'sandbox', books?: MoneySave) {
     this.terrain = new Terrain(seed);
     const starter = starterNetwork(this.terrain);
     const first = townBuildings(this.terrain, starter), razed = new Set(grown?.razed);
     this.buildings = [...first.filter((b) => !razed.has(b.id)), ...(grown?.built ?? []).map((b) => ({ ...b }))];
     this.byId = new Map(this.buildings.map((b) => [b.id, b]));
-    this.history = new History({ net: net ?? starter, zones: zones ?? starterZones(this.terrain) });
+    this.history = new History({ net: net ?? starter, zones: zones ?? starterZones(this.terrain), spent: books?.spent ?? 0 });
+    this.money = new Money(mode === 'challenge', books);
     this.derive();
     this.traffic = new Traffic(this.net, this.buildings, this.gone, seed);
     this.traffic.base = weightOf(first) * 0.53;
@@ -94,11 +101,14 @@ export class Game {
     }
     this.tell(dirty, 'net');
   }
-  private apply(next: Partial<City>): void {
-    const before = this.history.value, now = { ...before, ...next };
-    if (now.net === before.net && now.zones === before.zones) return;
+  /** Makes a change as one undo step. False, changing nothing, when the city cannot pay for it. */
+  private apply(next: Partial<Omit<City, 'spent'>>, cost = 0): boolean {
+    if (!this.can(cost)) return false;
+    const before = this.history.value, now = { ...before, ...next, spent: before.spent + (this.money.on ? cost : 0) };
+    if (now.net === before.net && now.zones === before.zones) return true;
     this.history.push(now);
     this.changed(before);
+    return true;
   }
   /** Takes on newly painted zones, as one undo step. */
   setZones(zones: Zones): void { this.apply({ zones }); }
@@ -113,6 +123,36 @@ export class Game {
     this.part = 0;
     const c = this.growth.step();
     if (c) this.grew(c);
+    const won = this.money.step(this.facts());
+    if (won.length) this.onGoals(won);
+  }
+  // ---- Money ----
+  get balance(): number { return this.money.earned - this.history.value.spent; }
+  /** Whether the city can pay. In sandbox it always can. */
+  can(cost: number): boolean { return !this.money.on || cost <= 0 || cost <= this.balance; }
+  get books(): MoneySave | null { return this.money.on || this.money.month > 1 ? this.money.save(this.history.value.spent) : null; }
+  private worth: { net: Network; value: number } | null = null;
+  private facts(): Facts {
+    if (this.worth?.net !== this.net) { let value = 0; for (const s of this.net.segs.values()) value += roadValue(s.type, this.structures.get(s.id)!); this.worth = { net: this.net, value }; }
+    const t = this.traffic, { people, jobs } = this.growth.access.total, villages = VILLAGES.map(() => 0);
+    let towers = 0;
+    for (const b of this.buildings) {
+      if (b.id < FIRST_ID || b.until !== undefined) continue;
+      if (b.kind === 'tower') towers++;
+      VILLAGES.forEach((v, i) => { if (Math.hypot(b.x - v.x, b.z - v.z) < v.r * 1.3) villages[i]!++; });
+    }
+    return { people, jobs, arrived: t.arrived, metres: t.metres, seconds: t.seconds, tolls: t.takings, roads: this.worth.value, villages, towers, full: t.rate >= LEVELS.rush };
+  }
+  refund(ids: readonly number[]): number { return ids.reduce((n, id) => { const s = this.net.segs.get(id); return n + (s ? refundOf(s, this.structures.get(id)!) : 0); }, 0); }
+  /** What a planned road really costs, once the one it replaces is paid back. */
+  priceOf(plan: Plan, replace?: number): number { return plan.cost - (replace === undefined ? 0 : this.refund([replace])); }
+  /** Price of changing roads to another type, with the buildings that have to go. Negative when it pays back. */
+  private priceOfChange(net: Network): number {
+    const iv = structures(net, this.terrain), { gone } = this.settle(net, reserveNetwork(net, iv, this.terrain));
+    let cost = 0;
+    for (const [id, s] of net.segs) { const old = this.net.segs.get(id); if (!old || old.type === s.type) continue; const d = roadValue(s.type, iv.get(id)!) - roadValue(old.type, this.structures.get(id)!); cost += d > 0 ? d : s.own ? d * REFUND : 0; }
+    for (const id of gone) if (!this.gone.has(id)) cost += valueOf(this.byId.get(id)!) * 1.2;
+    return cost;
   }
   private grew(c: Change): void {
     for (const b of c.removed) { this.byId.delete(b.id); this.gone.delete(b.id); }
@@ -143,11 +183,13 @@ export class Game {
     return this.base.value;
   }
   /** Takes on a network worked out elsewhere, as one undo step. */
-  adopt(net: Network): void { this.apply({ net }); }
+  adopt(net: Network, cost = 0): boolean { return this.apply({ net }, cost); }
+  /** Takes on roads of another type. */
+  retype(net: Network): boolean { return this.apply({ net }, this.money.on ? this.priceOfChange(net) : 0); }
   /** `merge` joins the road's ends as merging lanes, without a crossing, wherever that can be done. */
-  build(plan: Plan, replace?: number, merge = false): void {
+  build(plan: Plan, replace?: number, merge = false): boolean {
     const base = this.baseFor(replace);
-    let net = commit(base, plan);
+    let net = commit(base, plan, true);
     if (merge) for (const id of mergeable(base, plan, net)) net = setControl(net, id, { kind: 'merge' });
     // A road that is moved keeps its toll, on its longest piece.
     const toll = replace === undefined ? undefined : this.net.segs.get(replace)?.toll;
@@ -155,21 +197,20 @@ export class Game {
       const mine = [...net.segs.values()].filter((s) => !base.segs.has(s.id) && s.type === plan.draft.type).sort((a, b) => pathOf(b).length - pathOf(a).length)[0];
       if (mine && pathOf(mine).length >= TOLL_ROOM) net = restyle(net, mine.id, { toll: { ...toll, at: 0.5 } });
     }
-    this.apply({ net });
+    return this.apply({ net }, this.priceOf(plan, replace));
   }
   /** Whether a planned road could merge at either end. */
   canMerge(plan: Plan, replace?: number): boolean { const base = this.baseFor(replace); return plan.ok && !!(plan.from || plan.to) && mergeable(base, plan, commit(base, plan)).length > 0; }
-  demolish(ids: number[]): void { this.apply({ net: demolish(this.net, ids) }); }
+  demolish(ids: number[]): void { this.apply({ net: demolish(this.net, ids) }, -this.refund(ids)); }
   setBridge(id: number, bridge: BridgeStyle): void { this.apply({ net: restyle(this.net, id, { bridge }) }); }
   /** Puts a toll on a road, changes it, or takes it off with null. False when the road has no open stretch long enough for a gate. */
-  setToll(id: number, toll: { fee: number; tag: boolean } | null): boolean {
+  setToll(id: number, toll: { fee: number; tag: boolean } | null): boolean | 'poor' {
     const seg = this.net.segs.get(id);
     if (!seg) return false;
     if (!toll) { const { toll: _, ...rest } = seg; if (seg.toll) this.apply({ net: { ...this.net, segs: new Map(this.net.segs).set(id, rest) } }); return true; }
     const at = seg.toll?.at ?? this.tollSpot(id);
     if (at === null) return false;
-    this.apply({ net: restyle(this.net, id, { toll: { ...toll, at } }) });
-    return true;
+    return this.apply({ net: restyle(this.net, id, { toll: { ...toll, at } }) }, seg.toll?.tag === toll.tag ? 0 : TOLL_PRICE[toll.tag ? 'tag' : 'booth']) || 'poor';
   }
   /** The open place nearest the middle of a road, clear of tunnels, buildings and junctions. */
   private tollSpot(id: number): number | null {
@@ -181,8 +222,8 @@ export class Game {
     }
     return null;
   }
-  setControl(node: number, ctl: Control): void { this.apply({ net: setControl(this.net, node, ctl) }); }
-  clearRoads(): void { this.apply({ net: { ...emptyNetwork(), nextId: this.net.nextId } }); }
+  setControl(node: number, ctl: Control): boolean { return this.apply({ net: setControl(this.net, node, ctl) }, (this.net.nodes.get(node)?.ctl?.kind ?? 'auto') === ctl.kind ? 0 : CONTROL_PRICE[ctl.kind] ?? 0); }
+  clearRoads(): void { this.apply({ net: { ...emptyNetwork(), nextId: this.net.nextId } }, -this.refund([...this.net.segs.keys()])); }
   undo(): boolean { const b = this.history.value, ok = this.history.undo(); if (ok) this.changed(b); return ok; }
   redo(): boolean { const b = this.history.value, ok = this.history.redo(); if (ok) this.changed(b); return ok; }
 }

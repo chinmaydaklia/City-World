@@ -93,6 +93,8 @@ export class Traffic {
   vehicles: Vehicle[] = [];
   leaving: Leaving[] = [];
   failures: Failure[] = [];
+  /** Metres and seconds of the trips that arrived. */
+  metres = 0; seconds = 0;
   arrived = 0; failed = 0; cleared = 0;
   /** Seconds of simulated time. */
   time = 0;
@@ -574,7 +576,7 @@ export class Traffic {
     if (r) v.route = r.links; else this.fail(v, 'noway');
   }
   private arrive(v: Vehicle, lane: Lane): void {
-    this.arrived++;
+    this.arrived++; this.metres += v.odo; this.seconds += this.time - v.born;
     this.unhook(v);
     this.forget(v);
     v.claims = [];

@@ -415,8 +415,8 @@ function pinYs(ys: number[], a: number, b: number): number[] {
   return ys.map((y, i) => y + da + ((db - da) * i) / n);
 }
 
-/** Builds a plan into a new network. The plan must be ok and made against this same network. */
-export function commit(net: Network, plan: Plan): Network {
+/** Builds a plan into a new network. `own` marks the road as the player's. The plan must be ok and made against this same network. */
+export function commit(net: Network, plan: Plan, own = false): Network {
   if (!plan.ok) throw new Error('Cannot build a plan that has blocking issues');
   const nodes = new Map(net.nodes), segs = new Map(net.segs);
   let next = net.nextId;
@@ -466,7 +466,7 @@ export function commit(net: Network, plan: Plan): Network {
     const n = Math.max(2, Math.ceil((q.s - p.s) / 6));
     const ys = Array.from({ length: n + 1 }, (_, j) => chainAt(path, p.s + ((q.s - p.s) * j) / n).y);
     segs.set(next, {
-      id: next++, mode: 'road', type: draft.type, bridge: draft.bridge, a: p.node.id, b: q.node.id, ...(keep.length && { keep }),
+      id: next++, mode: 'road', type: draft.type, bridge: draft.bridge, a: p.node.id, b: q.node.id, ...(keep.length && { keep }), ...(own && { own: true as const }),
       c: pinEnds(sub, p.node, q.node), ys: pinYs(ys, p.node.y, q.node.y),
     });
   }

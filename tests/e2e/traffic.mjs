@@ -146,6 +146,16 @@ export async function trafficSteps({ page, drag, ev, tap, look, step, shot, net,
     assert.equal(await shaped(), before);
     await ev(() => { app.draw.snapping = true; app.setMode('look'); });
   });
+  await step('a challenge city has a budget, and building is paid from it', async () => {
+    await tap('Explore'); await tap('Menu'); await tap('Challenge'); await shot('18-mode'); await page.getByRole('dialog').getByRole('button', { name: 'Close' }).tap();
+    assert.equal(await ev(() => app.game.money.on), true);
+    await page.waitForTimeout(700); await shot('18-budget');
+    const was = await ev(() => { const s = [...app.game.net.segs.values()].find((q) => q.type === 'street'); app.showBudget(false); app.select([s]); return app.game.balance; });
+    await tap('Change to Avenue');
+    assert.ok(await ev((w) => app.game.balance < w - 1e5, was), 'widening was free');
+    await tap('Undo'); assert.equal(await net(), saved); await tap('Close');
+    await ev(() => { app.setChallenge(false); });
+  });
   await step('traffic view and level', async () => {
     await look({ ...view, dist: 1200 });
     await tap('Traffic view'); await tap('Rush');

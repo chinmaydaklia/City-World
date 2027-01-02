@@ -43,6 +43,7 @@ export class DrawTool {
   get hasRoad(): boolean { return this.plan !== null; }
   get cross(): CrossMode { return this.st?.cross ?? 'join'; }
   get bridge(): BridgeStyle { return this.st?.bridge ?? 'auto'; }
+  get replaceId(): number | undefined { return this.st?.replace; }
   get replacing(): boolean { return this.st?.replace !== undefined; }
   get canBend(): boolean { return this.st?.free == null; }
   get isBent(): boolean { return this.st?.mid != null; }
@@ -275,9 +276,9 @@ export class DrawTool {
   build(): boolean {
     if (!this.plan?.ok) return false;
     const plan = this.plan, rep = this.st?.replace;
+    if (!this.game.can(this.game.priceOf(plan, rep))) return false;
     this.cancel();
-    this.game.build(plan, rep, this.merge);
-    return true;
+    return this.game.build(plan, rep, this.merge);
   }
   cancel(): void { this.st = null; this.edge = false; this.plan = null; this.guide = this.ring = null; this.stroke = []; this.changed(); }
 }

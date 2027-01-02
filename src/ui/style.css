@@ -61,6 +61,8 @@ h2 { font-size: 17px; margin: 0; font-weight: 650; flex: 1; }
 .place .speed { width: max-content; display: flex; margin-top: 8px; background: var(--panel); border-radius: 12px; padding: 2px; text-shadow: none; }
 .speed button { width: 42px; height: 42px; border-radius: 10px; display: grid; place-items: center; font-size: 14px; font-weight: 650; color: var(--dim); }
 .speed button[aria-pressed=true] { background: var(--raise); color: var(--text); box-shadow: 0 0 0 1.5px var(--accent) inset; }
+.purse { display: block; margin-top: 6px; min-height: 40px; padding: 0 12px; border-radius: 12px; background: var(--panel); text-shadow: none; font-size: 14px; font-weight: 650; font-variant-numeric: tabular-nums; white-space: pre; } .purse.low { color: var(--warn); }
+.goal { background: var(--raise); border-radius: 12px; padding: 7px 10px 9px; } .goal b { flex: 1; font-size: 15px; } .goal .note { font-size: 13px; }
 .gave { display: block; margin-top: 6px; min-height: 40px; padding: 0 12px; border-radius: 12px; background: #7e2a24; text-shadow: none; font-size: 13.5px; }
 .ramp { flex: 1; height: 10px; border-radius: 5px; background: linear-gradient(90deg, #db1f1a, #fabd29 48%, #1abd9e); }
 .phase b { min-width: 44px; } .phase .label { flex: 1; } .phase output { min-width: 48px; text-align: center; font-weight: 650; font-variant-numeric: tabular-nums; }

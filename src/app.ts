@@ -18,6 +18,9 @@ import { retype, type Plan } from './sim/plan';
 import { junctionOf, type Control, type Junction } from './sim/junction';
 import { LEVELS, STEP, type Level, type Pose3, type Takings, type Vehicle } from './sim/traffic';
 
+import { money } from './ui/ui';
+import type { MoneySave } from './sim/money';
+
 export type Mode = 'look' | 'road' | 'zone' | 'kill';
 /** Brush sizes, as metres from the middle to the edge. */
 export const BRUSHES = { small: 20, medium: 45, large: 95 } as const;
@@ -59,8 +62,8 @@ export class App {
   private saveTimer = 0;
   private canSave = true;
 
-  constructor(canvas: HTMLCanvasElement, start: { seed: number; name: string; net?: Game['net']; level?: Level; zones?: Zones | null; growth?: GrowthSave | null; takings?: Takings } | null) {
-    this.game = new Game(start?.seed ?? DEFAULT_SEED, start?.net, start?.zones, start?.growth, start?.takings);
+  constructor(canvas: HTMLCanvasElement, start: { seed: number; name: string; net?: Game['net']; level?: Level; zones?: Zones | null; growth?: GrowthSave | null; takings?: Takings; mode?: 'sandbox' | 'challenge'; money?: MoneySave } | null) {
+    this.game = new Game(start?.seed ?? DEFAULT_SEED, start?.net, start?.zones, start?.growth, start?.takings, start?.mode, start?.money);
     if (start) { this.name = start.name; this.level = start.level ?? 'normal'; }
     this.view = new View(canvas, this.game);
     this.view.rig.instant = matchMedia('(prefers-reduced-motion: reduce)').matches;
@@ -76,6 +79,7 @@ export class App {
   private wire(): void {
     const g = this.game;
     g.traffic.rate = LEVELS[this.level];
+    g.onGoals = (won) => { for (const w of won) this.ui.toast(`Goal reached: ${w.name}. The city gets ${money(w.prize)}.`, 6000); this.ui.refresh(); this.queueSave(); };
     g.onChange((_, what) => {
       if (this.game !== g) return;
       // A growing city is saved now and then, rather than at every new house.
@@ -88,6 +92,7 @@ export class App {
   // ---- Actions ----
   private atEdge = false;
   setMode(m: Mode): void {
+    this.budget = false;
     this.dropPiece();
     this.draw.cancel();
     this.mode = m;
@@ -132,8 +137,9 @@ export class App {
   buildPiece(): void {
     const p = this.piece;
     if (!p?.ok) return;
+    if (!this.game.can(p.cost)) { this.broke(); return; }
     this.dropPiece();
-    this.game.adopt(p.net);
+    if (!this.game.adopt(p.net, p.cost)) { this.broke(); return; }
     navigator.vibrate?.(12);
     this.ui.toast(`${p.spec.name} built`);
     this.ui.refresh();
@@ -145,7 +151,13 @@ export class App {
     for (const id of displaced(this.game.buildings, s)) if (!this.game.gone.has(id)) n++;
     return n;
   }
-  build(): void { if (this.draw.build()) { navigator.vibrate?.(12); this.ui.refresh(); } }
+  build(): void { if (this.draw.build()) { navigator.vibrate?.(12); this.ui.refresh(); } else if (this.draw.plan?.ok) this.broke(); }
+  // ---- Money ----
+  /** Whether the budget panel is open. */
+  budget = false;
+  showBudget(on: boolean): void { this.setMode('look'); this.budget = on; this.ui.refresh(); }
+  setChallenge(on: boolean): void { this.game.money.on = on; this.budget = on && this.mode === 'look'; this.ui.refresh(); void this.saveNow(); }
+  private broke(): void { this.ui.toast('The city cannot pay for this yet. Tap the money at the top to see what it earns.', 5000); }
   select(s: Segment[]): void { this.selected = s; this.looked = null; if (s.length) { this.junction = null; this.watch(null); } this.view.preview.picked(s, this.mode === 'kill'); this.ui.refresh(); }
   // ---- Traffic ----
   setSpeed(s: App['speed']): void { this.speed = s; this.view.running = s; this.ui.refresh(); }
@@ -154,7 +166,7 @@ export class App {
   /** A junction with a choice of control, or null. */
   arms(node: number): Junction | null { const n = this.game.net.nodes.get(node), j = n && junctionOf(this.game.net, n); return j && j.arms.length > 2 ? j : null; }
   open(node: number | null): void { this.watch(null); this.select([]); this.junction = node; this.ui.refresh(); }
-  control(c: Control): void { if (this.junction !== null) this.game.setControl(this.junction, c); this.ui.refresh(); }
+  control(c: Control): void { if (this.junction !== null && !this.game.setControl(this.junction, c)) this.broke(); this.ui.refresh(); }
   watch(v: Vehicle | null): void { this.looked = null; this.watched = this.view.watched = v; this.following = false; this.ui.refresh(); }
   look(id: number | null): void { this.open(null); this.looked = id; this.ui.refresh(); }
   /** The nearest building under a screen point. */
@@ -247,7 +259,7 @@ export class App {
     const r = retype(this.game.net, this.selected.map((s) => s.id), type); 
     if ('why' in r) { this.ui.toast(r.why, 5000); return; }
     const had = this.game.gone.size;
-    this.game.adopt(r.net);
+    if (!this.game.retype(r.net)) { this.broke(); return; }
     const n = this.game.gone.size - had;
     if (n > 0) this.ui.toast(`Replaced ${n} building${n > 1 ? 's' : ''}. Undo brings ${n > 1 ? 'them' : 'it'} back.`);
   }
@@ -260,7 +272,7 @@ export class App {
   }
   restyle(id: number, b: BridgeStyle): void { this.game.setBridge(id, b); }
   /** Puts a toll on the picked road, changes it, or takes it off. */
-  toll(id: number, t: { fee: number; tag: boolean } | null): void { if (!this.game.setToll(id, t)) this.ui.toast('No room for a toll gate here. It needs about 70 m of open road between junctions.', 5000); else if (t) this.showGate(id); }
+  toll(id: number, t: { fee: number; tag: boolean } | null): void { const r = this.game.setToll(id, t); if (r === 'poor') this.broke(); else if (!r) this.ui.toast('No room for a toll gate here. It needs about 70 m of open road between junctions.', 5000); else if (t) this.showGate(id); }
   /** Slides the map so that a toll gate is not hidden by the panel. */
   private showGate(id: number): void {
     const seg = this.game.net.segs.get(id)!, p = pathOf(seg), g = pathAt(p, seg.toll!.at * p.length), rig = this.view.rig, top = this.ui.clearHeight, now = rig.project(g);
@@ -358,7 +370,7 @@ export class App {
   }
 
   // ---- Saving ----
-  private snapshot() { return makeSave(this.game.net, this.game.seed, this.name, this.level, this.game.zones, this.game.growth.save(), this.game.traffic.takingsNow); }
+  private snapshot() { return makeSave(this.game.net, this.game.seed, this.name, this.level, this.game.zones, this.game.growth.save(), this.game.traffic.takingsNow, { on: this.game.money.on, books: this.game.books }); }
   private queueSave(): void { clearTimeout(this.saveTimer); this.saveTimer = window.setTimeout(() => void this.saveNow(), 500); }
   async saveNow(): Promise<void> {
     clearTimeout(this.saveTimer);
@@ -381,11 +393,11 @@ export class App {
       const r = parseSave(JSON.parse(await f.text()));
       this.name = r.city.name || DEFAULT_NAME;
       this.level = r.city.traffic.level;
-      this.load(new Game(r.city.seed, r.network, r.zones, r.city.growth, r.city.takings));
+      this.load(new Game(r.city.seed, r.network, r.zones, r.city.growth, r.city.takings, r.save.mode, r.city.money));
       this.ui.toast('City opened');
     } catch (e) { this.ui.toast(e instanceof SaveError ? e.message : 'This file could not be read. Your city is unchanged.', 6000); }
   }
-  newCity(): void { this.name = DEFAULT_NAME; this.load(new Game(DEFAULT_SEED)); }
+  newCity(): void { this.name = DEFAULT_NAME; this.load(new Game(DEFAULT_SEED, undefined, undefined, undefined, undefined, this.game.money.on ? 'challenge' : 'sandbox')); }
   private load(g: Game): void {
     this.setMode('look');
     this.game = g;
@@ -414,7 +426,7 @@ export async function startApp(canvas: HTMLCanvasElement): Promise<App> {
   let start: ConstructorParameters<typeof App>[1] = null, note = '';
   try {
     const r = await readSave();
-    if (r) start = { seed: r.city.seed, name: r.city.name, net: r.network, level: r.city.traffic.level, zones: r.zones, growth: r.city.growth, ...(r.city.takings && { takings: r.city.takings }) };
+    if (r) start = { seed: r.city.seed, name: r.city.name, net: r.network, level: r.city.traffic.level, zones: r.zones, growth: r.city.growth, ...(r.city.takings && { takings: r.city.takings }), mode: r.save.mode, ...(r.city.money && { money: r.city.money }) };
   } catch (e) { if (e instanceof SaveError) note = `${e.message} It has been set aside and a new city started.`; }
   const app = new App(canvas, start);
   try { const q = localStorage.getItem('quality'); if (q === 'low' || q === 'medium' || q === 'high') app.view.setQuality(q); } catch { /* storage may be off */ }

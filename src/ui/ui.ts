@@ -6,6 +6,7 @@ import { ZONE_COLOURS } from '../render/zones';
 import { halfWidth, kindOf, ROAD_TYPES, widths, type BridgeStyle, type RoadType, type RoadTypeId } from '../sim/roadTypes';
 import { pathOf, roadOf, type Segment } from '../sim/network';
 import { COST_FACTOR } from '../sim/roadTypes';
+import { CONTROL_PRICE, GOALS, net as left, REFUND, TOLL_PRICE, TRIPS } from '../sim/money';
 import type { HandleId } from '../tools/draw';
 import { canTurn, armName, armViews, controlOf, fitRing, greenOf, MAX_GREEN, mergeFit, merges, MIN_GREEN, phasesOf, type Control, type ControlKind } from '../sim/junction';
 import { lightFor } from '../sim/lanes';
@@ -128,6 +129,7 @@ export class UI {
   private readonly nameEl = h('b'); private readonly infoEl = h('span');
   private readonly needle: SVGElement; private readonly flatBtn: HTMLButtonElement; private readonly timeBtn: HTMLButtonElement;
   private readonly speeds: HTMLButtonElement[]; private readonly flowBtn: HTMLButtonElement; private readonly gaveUp: HTMLButtonElement;
+  private readonly purse = h('button', { class: 'purse', hidden: true, click: () => this.app.showBudget(!this.app.budget) });
   private readonly tags = Array.from({ length: 8 }, () => h('div', { class: 'tag', hidden: true }));
   private readonly pin = h('div', { class: 'pin', hidden: true }, h('i'));
   private live: (() => void) | null = null; private tick = 0; private fromArm = 0; private turnsOpen = false;
@@ -156,7 +158,7 @@ export class UI {
     this.guide = document.createElementNS('http://www.w3.org/2000/svg', 'svg');
     this.guide.setAttribute('class', 'guide');
     this.guide.innerHTML = '<line stroke="#35c9b6" stroke-width="2.500" stroke-dasharray="8 6"/>';
-    this.root.append(this.guide as unknown as Node, this.ring, this.knobs.a, this.knobs.b, this.knobs.m, ...this.tags, this.pin, h('div', { class: 'place' }, this.nameEl, this.infoEl, h('div', { class: 'speed', role: 'group', 'aria-label': 'Game speed' }, ...this.speeds), this.gaveUp), top, this.rail, h('div', { class: 'dock' }, this.panel, bar), this.lens, this.toastEl, this.menu, this.ask);
+    this.root.append(this.guide as unknown as Node, this.ring, this.knobs.a, this.knobs.b, this.knobs.m, ...this.tags, this.pin, h('div', { class: 'place' }, this.nameEl, this.infoEl, this.purse, h('div', { class: 'speed', role: 'group', 'aria-label': 'Game speed' }, ...this.speeds), this.gaveUp), top, this.rail, h('div', { class: 'dock' }, this.panel, bar), this.lens, this.toastEl, this.menu, this.ask);
     this.lens.hidden = true;
     this.menu.addEventListener('click', (e) => { if (e.target === this.menu) this.menu.close(); });
   }
@@ -212,6 +214,8 @@ export class UI {
     m.replaceChildren(h('div', { class: 'stack' },
       h('div', { class: 'row' }, h('h2', {}, 'City World'), h('button', { class: 'no', click: close }, 'Close')),
       name,
+      this.choices<'sandbox' | 'challenge'>('Play', [['sandbox', 'Sandbox'], ['challenge', 'Challenge']], a.game.money.on ? 'challenge' : 'sandbox', (v) => { a.setChallenge(v === 'challenge'); this.openMenu(); }),
+      h('div', { class: 'note' }, a.game.money.on ? 'The city has a budget: roads cost money, and trips, taxes and tolls bring it in. Goals pay a prize.' : 'Everything is free. Costs are shown only so you know them.'),
       h('div', { class: 'row' }, h('span', { class: 'label' }, 'Picture quality'), h('div', { class: 'seg' }, quality('low', 'Low'), quality('medium', 'Medium'), quality('high', 'High'))),
       h('button', { class: 'chip', 'aria-pressed': a.showFps, click: () => { a.showFps = !a.showFps; close(); } }, a.showFps ? 'Hide frame rate' : 'Show frame rate'),
       h('button', { class: 'chip', click: () => { close(); a.exportFile(); } }, 'Save a copy to a file'),
@@ -238,18 +242,19 @@ export class UI {
     this.flowBtn.setAttribute('aria-pressed', String(a.overlay));
     const jn = a.junction === null ? null : a.game.net.nodes.get(a.junction);
     const issue = p?.issues.find((i) => i.level === 'block') ?? p?.issues[0];
-    const key = JSON.stringify([a.mode, d.type, d.shape, d.snapping, d.merge, d.canMerge, d.active, d.sel, d.cross, d.bridge, d.midAuto, d.isBent, d.canBend, a.shelf, a.piece && [a.piece.spec.id, a.piece.why, a.piece.on, a.piece.roads.length, Math.round(a.piece.cost / 1e5)], p && [p.length.toFixed(0), p.cost.toFixed(0), p.minRadius.toFixed(0), p.maxSlope.toFixed(3), issue?.text, p.crossings.length, p.structure.some((i) => i.kind === 'bridge'), a.lost, p.meet, p.choices, p.met.map((m) => m.how)], sel.map((s) => [s.id, s.bridge, s.type, s.toll]), jn && [jn.id, jn.ctl, this.fromArm, this.turnsOpen, a.arms(jn.id)?.arms.map((q) => q.arm.seg.id)], a.watched?.id, a.looked, a.looked !== null && a.game.building(a.looked)?.until, a.zone, a.brush, a.following, a.overlay, a.level]);
+    const key = JSON.stringify([a.mode, d.type, d.shape, d.snapping, d.merge, d.canMerge, d.active, d.sel, d.cross, d.bridge, d.midAuto, d.isBent, d.canBend, a.shelf, a.piece && [a.piece.spec.id, a.piece.why, a.piece.on, a.piece.roads.length, Math.round(a.piece.cost / 1e5)], p && [p.length.toFixed(0), p.cost.toFixed(0), p.minRadius.toFixed(0), p.maxSlope.toFixed(3), issue?.text, p.crossings.length, p.structure.some((i) => i.kind === 'bridge'), a.lost, p.meet, p.choices, p.met.map((m) => m.how)], sel.map((s) => [s.id, s.bridge, s.type, s.toll]), jn && [jn.id, jn.ctl, this.fromArm, this.turnsOpen, a.arms(jn.id)?.arms.map((q) => q.arm.seg.id)], a.watched?.id, a.looked, a.looked !== null && a.game.building(a.looked)?.until, a.zone, a.brush, a.following, a.overlay, a.level, a.budget, a.game.money.on && [a.game.money.done.size, p && a.game.can(a.game.priceOf(p, d.replaceId)), a.piece && a.game.can(a.piece.cost)]]);
     if (key === this.key) return;
     this.key = key;
     this.panel.hidden = false;
     this.live = null;
     const seen = a.looked === null ? undefined : a.game.building(a.looked);
     if (a.mode === 'zone') this.panel.replaceChildren(...this.zoneRows());
-    else if (a.mode === 'road') this.panel.replaceChildren(...(a.shelf ? this.shelfRows() : p ? this.draftRows() : this.typeRows()));
+    else if (a.mode === 'road') this.panel.replaceChildren(...(a.shelf ? this.shelfRows().filter((e) => e !== null) : p ? this.draftRows() : this.typeRows()));
     else if (sel.length) this.panel.replaceChildren(...this.pickedRows());
     else if (a.watched) this.panel.replaceChildren(...this.vehicleRows(a.watched));
     else if (seen) this.panel.replaceChildren(...this.buildingRows(seen));
     else if (jn && a.arms(jn.id)) this.panel.replaceChildren(...this.junctionRows(jn.id));
+    else if (a.budget && a.game.money.on) this.panel.replaceChildren(...this.budgetRows());
     else if (a.overlay && a.mode === 'look') this.panel.replaceChildren(...this.trafficRows());
     else if (a.mode === 'kill') this.panel.replaceChildren(h('div', { class: 'note' }, 'Tap the roads you want to demolish.'));
     else this.panel.hidden = true;
@@ -276,24 +281,25 @@ export class UI {
       way(!a.shelf && d.shape === 'line', 'Line', () => { a.setShelf(false); d.shape = 'line'; }), way(!a.shelf && d.shape === 'free', 'Freehand', () => { a.setShelf(false); d.shape = 'free'; }), way(a.shelf, 'Intersections', () => a.setShelf(true))),
       h('button', { class: 'chip', 'aria-pressed': d.snapping, click: () => a.setSnapping(!d.snapping) }, d.snapping ? 'Auto-join on' : 'Auto-join off'));
   }
-  private shelfRows(): HTMLElement[] {
+  private shelfRows(): (HTMLElement | null)[] {
     const a = this.app, p = a.piece, list = h('div', { class: 'types', role: 'group', 'aria-label': 'Intersections' }, ...PIECES.map((s) => h('button', { 'aria-pressed': p?.spec === s, 'aria-label': `${s.name}. ${s.hint}`, click: () => a.pickPiece(s) }, plan(s), s.name)));
     const keep = this.panel.querySelector('.types')?.scrollLeft ?? 0;
     requestAnimationFrame(() => { list.scrollLeft = keep; });
     if (!p) return [list, this.styleRow(), h('div', { class: 'note' }, 'Choose one, then drag it into place. It fits itself to roads already there.')];
     const lost = a.lost ? ` Replaces ${a.lost} building${a.lost > 1 ? 's' : ''}.` : '';
     const where = p.why ?? (p.on === 'junction' ? (p.roads.length ? 'Adds the missing roads to this junction.' : 'Changes this junction to a new kind.') : p.on === 'road' ? 'Joined to the road here.' : 'Drag to move. Put it on a road to join it.') + lost;
-    return [list, h('div', { class: `note ${p.why ? 'bad' : ''}` }, where),
+    return [list, h('div', { class: `note ${p.why ? 'bad' : ''}` }, where), this.short(p.cost),
       h('div', { class: 'row' }, h('button', { class: 'no', click: () => { a.dropPiece(); this.refresh(); } }, 'Cancel'), h('button', { class: 'no', 'aria-label': 'Turn left', click: () => a.turnPiece(-1) }, icon(I.left)), h('button', { class: 'no', 'aria-label': 'Turn right', click: () => a.turnPiece(1) }, icon(I.right)),
-        h('button', { class: 'go', disabled: !p.ok, click: () => a.buildPiece() }, p.cost ? `Build, ${money(p.cost)}` : 'Change'))];
+        h('button', { class: 'go', disabled: !p.ok || !a.game.can(p.cost), click: () => a.buildPiece() }, p.cost ? `Build, ${money(p.cost)}` : 'Change'))];
   }
   private draftRows(): HTMLElement[] {
-    const a = this.app, d = a.draw, p = d.plan!, t = ROAD_TYPES[d.type], rows: HTMLElement[] = [];
+    const a = this.app, d = a.draw, p = d.plan!, t = ROAD_TYPES[d.type], rows: HTMLElement[] = [], price = a.game.money.on ? a.game.priceOf(p, d.replaceId) : p.cost, short = this.short(price);
     const issue = p.issues.find((i) => i.level === 'block') ?? p.issues[0], has = (c: string) => p.issues.some((i) => i.code === c);
     const stat = (v: string, l: string, c = '') => h('div', { class: c }, h('b', {}, v), h('span', {}, l));
-    rows.push(h('div', { class: 'stats' }, stat(metres(p.length), 'Length'), stat(money(p.cost), 'Cost'),
+    rows.push(h('div', { class: 'stats' }, stat(metres(p.length), 'Length'), stat(money(Math.abs(price)), price < 0 ? 'Paid back' : 'Cost', a.game.can(price) ? '' : 'bad'),
       stat(p.minRadius > 5000 ? 'Straight' : `${Math.round(p.minRadius)} m`, 'Tightest curve', has('radius') ? 'bad' : ''), stat(`${(p.maxSlope * 100).toFixed(1)}%`, 'Steepest', has('steep') ? 'warn' : '')));
     if (issue) rows.push(h('div', { class: `note ${issue.level === 'block' ? 'bad' : 'warn'}` }, issue.text));
+    if (short && p.ok) rows.push(short);
     if (p.met.length && issue?.level !== 'block') rows.push(h('div', { class: 'note' }, this.meeting(p)));
     if (p.choices.length) rows.push(this.choices<Meet>('Buildings', MEETS.filter(([m]) => p.choices.includes(m)), p.meet, (m) => d.setMeet(m)));
     if (p.crossings.length || d.cross !== 'join') rows.push(this.choices<CrossMode>('Roads crossed', [['join', 'Join'], ['over', 'Fly over'], ['under', 'Go under']], d.cross, (c) => d.setCross(c)));
@@ -304,7 +310,7 @@ export class UI {
     if (innerWidth > 700 && p.structure.some((i) => i.kind === 'bridge')) rows.push(this.choices<BridgeStyle>('Bridge', [['auto', 'Auto'], ['beam', 'Beam'], ['arch', 'Arch'], ['cable', 'Cable']], d.bridge, (b) => d.setBridge(b)));
     rows.push(h('div', { class: 'row' }, h('button', { class: 'no', click: () => d.cancel() }, 'Cancel'),
       d.canBend ? (d.isBent ? h('button', { class: 'no', click: () => d.straighten() }, 'Straighten') : null) : h('button', { class: 'no', click: () => d.simplify() }, 'One curve'),
-      h('button', { class: 'go', disabled: !p.ok, click: () => a.build() }, d.replacing ? 'Rebuild road' : `Build ${t.name.toLowerCase()}`)));
+      h('button', { class: 'go', disabled: !p.ok || !a.game.can(price), click: () => a.build() }, d.replacing ? 'Rebuild road' : `Build ${t.name.toLowerCase()}`)));
     return rows;
   }
   /** One line on what happens to the buildings in a road's way. */
@@ -317,18 +323,19 @@ export class UI {
   /** Toll on the picked road: kind of gate, what a car pays, and what it has earned. */
   private tollRows(seg: Segment): HTMLElement[] {
     const a = this.app, t = seg.toll, fee = t?.fee ?? 40, rows = [this.choices<'none' | 'booth' | 'tag'>('Toll', [['none', 'None'], ['booth', 'Booths'], ['tag', 'Tag gate']], t ? (t.tag ? 'tag' : 'booth') : 'none', (v) => { if (v !== 'none' || t) a.toll(seg.id, v === 'none' ? null : { fee, tag: v === 'tag' }); })];
-    if (!t) return rows;
+    if (!t) { if (a.game.money.on) rows.push(h('div', { class: 'note' }, `Booths cost ${money(TOLL_PRICE.booth)}, a tag gate ${money(TOLL_PRICE.tag)}.`)); return rows; }
     const step = (k: 1 | -1) => a.toll(seg.id, { fee: FEES[Math.min(FEES.length - 1, Math.max(0, FEES.findIndex((f) => f >= fee) + k))]!, tag: t.tag }), got = h('div', { class: 'note' });
     rows.push(h('div', { class: 'row phase' }, h('span', { class: 'label' }, 'A car pays'), h('button', { class: 'no', disabled: fee <= FEES[0]!, 'aria-label': 'Lower toll', click: () => step(-1) }, '−'), h('output', {}, money(fee)), h('button', { class: 'no', disabled: fee >= FEES[FEES.length - 1]!, 'aria-label': 'Higher toll', click: () => step(1) }, '+')), got);
     this.live = () => {
       const g = a.game.traffic.tolls.get(seg.id), n = g?.count ?? 0;
-      got.textContent = `${n ? `${n} paid ${money(g!.rupees)} here. All tolls so far: ${money(a.game.traffic.takings)}.` : 'Nobody has paid here yet.'} Buses and trucks pay 3 times as much. Bikes, autos and tractors go free.`;
+      got.textContent = `${n ? `${(n * TRIPS).toLocaleString('en-IN')} trips paid ${money(g!.rupees * TRIPS)} here. All tolls so far: ${money(a.game.traffic.takings * TRIPS)}.` : 'Nobody has paid here yet.'} Buses and trucks pay 3 times as much. Bikes, autos and tractors go free.`;
     };
     return rows;
   }
   private pickedRows(): HTMLElement[] {
     const a = this.app, s = a.selected, one = s.length === 1 ? s[0]! : null, len = s.reduce((n, x) => n + pathOf(x).length, 0);
     const cost = s.reduce((n, x) => n + (a.game.structures.get(x.id) ?? []).reduce((c, i) => c + (i.s1 - i.s0) * ROAD_TYPES[x.type].cost * COST_FACTOR[i.kind], 0), 0);
+    const back = a.game.refund(s.map((x) => x.id));
     const rows: HTMLElement[] = [h('div', { class: 'row' }, h('h2', {}, one ? ROAD_TYPES[one.type].name : `${s.length} roads`), a.mode === 'look' && roadOf(a.game.net, s[0]!.id).length > s.length ? h('button', { class: 'chip', click: () => a.wholeRoad() }, 'Pick whole road') : null, h('span', { class: 'note' }, `${metres(len)}${one ? `, ${ROAD_TYPES[one.type].speed} km/h` : ''}`))];
     if (a.mode === 'look' && s.length) {
       const oneWay = s.every((x) => ROAD_TYPES[x.type].oneWay), types = h('div', { class: 'types small', role: 'group', 'aria-label': 'Change to' }, ...KINDS.map((t) => h('button', { 'aria-pressed': s.every((x) => kindOf(x.type) === t.id), 'aria-label': `Change to ${t.name}`, click: () => { if (!s.every((x) => kindOf(x.type) === t.id)) a.retype(t.id); } }, cut(t), t.name)));
@@ -342,8 +349,38 @@ export class UI {
       if (one && a.game.structures.get(one.id)?.some((i) => i.kind === 'bridge')) rows.push(this.choices<BridgeStyle>('Bridge', [['auto', 'Auto'], ['beam', 'Beam'], ['arch', 'Arch'], ['cable', 'Cable']], one.bridge, (b) => a.restyle(one.id, b)));
       if (one) rows.push(...this.tollRows(one));
       rows.push(h('div', { class: 'row' }, h('button', { class: 'no', click: () => a.select([]) }, 'Close'), h('button', { class: 'no', click: () => a.demolishSelected() }, 'Demolish'), one ? h('button', { class: 'go', click: () => a.reshape(one) }, 'Move and curve') : null));
-    } else rows.push(h('div', { class: 'note' }, `Refund ${money(cost * 0.75)}`), h('div', { class: 'row' }, h('button', { class: 'no', click: () => a.select([]) }, 'Cancel'), h('button', { class: 'kill', click: () => a.demolishSelected() }, 'Demolish')));
+    } else rows.push(h('div', { class: 'note' }, !a.game.money.on ? `Refund ${money(cost * REFUND)}` : back ? `Refund ${money(back)}` : 'Refund nothing. This road came with the city.'), h('div', { class: 'row' }, h('button', { class: 'no', click: () => a.select([]) }, 'Cancel'), h('button', { class: 'kill', click: () => a.demolishSelected() }, 'Demolish')));
     return rows;
+  }
+
+  // ---- Money ----
+  /** Says how much is missing, or nothing when the city can pay. */
+  private short(cost: number): HTMLElement | null { const g = this.app.game; return g.can(cost) ? null : h('div', { class: 'note bad' }, `The city is ${money(cost - g.balance)} short of this.`); }
+  private red = false;
+  private wallet(): void {
+    const g = this.app.game, m = g.money;
+    this.purse.hidden = !m.on;
+    if (!m.on) return;
+    const n = m.last && left(m.last), text = `${money(g.balance)}${n === null ? '' : `  ${n < 0 ? '−' : '+'}${money(Math.abs(n))} a month`}`;
+    if (this.purse.textContent !== text) { this.purse.textContent = text; this.purse.setAttribute('aria-label', `Budget: ${text}`); }
+    const red = g.balance < 0;
+    this.purse.classList.toggle('low', red || (n ?? 0) < 0);
+    if (red && !this.red) this.toast('The city is out of money, so nothing new can be built. Ease jams, add tolls, or take down roads you built.', 7000);
+    this.red = red;
+  }
+  private budgetRows(): HTMLElement[] {
+    const a = this.app, m = a.game.money, cell = (l: string) => { const b = h('b', {}, '–'); return [b, h('div', {}, b, h('span', {}, l))] as const; };
+    const head = h('span', { class: 'note' }), [tx, txE] = cell('Taxes'), [tr, trE] = cell('Trips'), [to, toE] = cell('Tolls'), [up, upE] = cell('Upkeep'), why = h('div', { class: 'note' });
+    const goals = GOALS.filter((g) => !m.done.has(g.id)).slice(0, 3).map((g) => { const i = h('i'); return { g, i, el: h('div', { class: 'goal' }, h('div', { class: 'row' }, h('b', {}, g.name), h('span', { class: 'note' }, money(g.prize))), h('div', { class: 'note' }, g.hint), h('div', { class: 'want' }, i)) }; });
+    this.live = () => {
+      const b = m.last ?? m.now;
+      head.textContent = `Month ${m.month}${m.last ? ', figures for last month' : ', figures so far'}`;
+      tx.textContent = money(b.tax); tr.textContent = money(b.trips); to.textContent = money(b.tolls); up.textContent = `−${money(b.upkeep)}`;
+      why.textContent = `A month is one minute at 1×. Each vehicle stands for ${TRIPS.toLocaleString('en-IN')} trips a month, and pays only if it arrives.${m.speed === null ? '' : ` Trips averaged ${Math.round(m.speed)} km/h last month.`}`;
+      if (m.facts) for (const { g, i } of goals) i.style.width = `${Math.min(1, g.near(m.facts, m)) * 100}%`;
+    };
+    return [h('div', { class: 'row' }, h('h2', {}, 'Budget'), head), h('div', { class: 'stats' }, txE, trE, toE, upE), why,
+      h('div', { class: 'row' }, h('h2', {}, 'Goals'), h('span', { class: 'note' }, `${m.done.size} of ${GOALS.length} reached`)), ...goals.map((x) => x.el), h('div', { class: 'row' }, h('button', { class: 'no', click: () => a.showBudget(false) }, 'Close'))];
   }
 
   // ---- Traffic panels ----
@@ -420,6 +457,7 @@ export class UI {
     rows.push(h('div', { class: 'note' }, merges(j) ? 'No crossing. Side roads join and leave the nearest lane, slowing only to find a gap.' : {
       none: 'The road simply carries on.', giveway: 'No lights. The smaller road waits for a gap; the bigger one does not stop.',
       signals: 'Each side gets a turn. Set how long it stays green.', roundabout: 'Everyone goes round, giving way to vehicles already on the circle.' }[real]));
+    if (a.game.money.on && real !== 'signals' && real !== 'roundabout') rows.push(h('div', { class: 'note' }, `Signals cost ${money(CONTROL_PRICE.signals!)}, a circle ${money(CONTROL_PRICE.roundabout!)}.`));
     if (real === 'signals') {
       const phases = phasesOf(j), dots: HTMLElement[] = [];
       phases.forEach((p, i) => {
@@ -480,6 +518,7 @@ export class UI {
     if (performance.now() - this.tick > 250) {
       this.tick = performance.now();
       this.live?.();
+      this.wallet();
       const f = a.game.traffic.failed;
       this.gaveUp.hidden = f === 0;
       if (f) this.gaveUp.textContent = `${f} trip${f > 1 ? 's' : ''} given up`;

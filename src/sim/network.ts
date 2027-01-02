@@ -22,6 +22,8 @@ export interface Segment {
   /** Buildings this road passes through or rests on. */
   readonly keep?: readonly Keep[];
   readonly toll?: Toll;
+  /** Built by the player, rather than there from the start. */
+  readonly own?: true;
 }
 
 /** Never mutated after it is built, so undo can simply keep old ones. */
